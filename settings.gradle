@@ -13,4 +13,3 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = 'rokid-speech-agent'
-include ':app'

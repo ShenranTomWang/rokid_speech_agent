@@ -1,32 +1,31 @@
 # Rokid Speech Agent
 
-Native Android app for display-equipped, APK-capable Rokid glasses running Android 12 or newer. The app runs the frontend agent loop on the glasses and calls your chosen OpenAI-compatible model host. The conversation persists across launches, with the latest 40 chat messages supplied to the model. A foreground service monitors task status while Android allows the app to run and posts Android notifications for terminal results.
+The AIUI frontend uses Rokid's host speech recognition, keeps a local chat history across page launches, and calls a configurable OpenAI-compatible chat model. It delegates longer work to a Python task server. Tasks run independently of the glasses page and are persisted in SQLite. The task tab shows active and finished tasks.
 
-```text
-Speech → on-device ASR → frontend agent → chat display
-                             │
-                             ├─ delegate / list / steer / cancel
-                             ↓
-                      persistent task server → backend LLM → tools
-                             │
-                             └─ task status / result → display + notification
-```
+## Preview and run on glasses
 
-## Build and run
-
-Use Android Studio with the Gradle JDK set to 17 and Android SDK Platform 35. On this Mac, the SDK is under `~/Library/Android/sdk`. For a terminal build:
+Install Node.js 20+ and the Rokid CLI with `npm install -g @yodaos-pkg/aix-cli`. From the repository root:
 
 ```sh
-export JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home
-export ANDROID_HOME="$HOME/Library/Android/sdk"
-export PATH="$ANDROID_HOME/platform-tools:$PATH"
-export ADB_LIBUSB=1
-./gradlew assembleDebug
-adb devices
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+aix check ./aiui
+aix preview ./aiui --dev --launch
+aix pack ./aiui -o /tmp/rokid-speech-agent.aix
 ```
 
-For local development, run the backend with Python 3.9 or newer:
+With the glasses connected and authorized in Developer Mode:
+
+```sh
+adb devices -l
+aix device
+aix install ./aiui
+aix launch-page ./aiui
+```
+
+Target hardware is Rokid AI Glasses Gen 1, firmware `1.29.013`. Confirm that its installed AIUI runtime supports the package, microphone capture, speech recognition and settings entry. To check offline dictation separately from the network-dependent model, disable glasses networking, tap **Speak**, and verify an original sentence appears as a **YOU** message. App speech access and offline recognition on that firmware require hardware verification.
+
+## Task server and model configuration
+
+Run with Python 3.9 or newer:
 
 ```sh
 export AGENT_TOKEN="$(openssl rand -hex 32)"
@@ -37,36 +36,18 @@ export BACKEND_OPENAI_KEY
 python3 backend/server.py
 ```
 
-In another terminal, run `adb reverse tcp:8787 tcp:8787`. In app **Settings**, set the task server to `http://127.0.0.1:8787` and enter the value of `AGENT_TOKEN`. For use away from the laptop, deploy the server behind HTTPS and enter its public URL. The server is single-tenant. Keep the same database between restarts using `TASK_DB` if needed.
+Expose the task server via an HTTPS reverse proxy and open **Settings** on the glasses. Enter its HTTPS base URL and `AGENT_TOKEN`. Enter the frontend OpenAI-compatible base URL (typically including `/v1`), model and API key or proxy token. Use a scoped token and keep the provider key on the proxy for a shared deployment. Settings and chat are stored in AIUI local storage. Both model hosts need Chat Completions with function calling. Browser preview requests also require the configured endpoints to allow the preview origin when they are cross-origin.
 
-Enter the **Frontend API base URL**, **Frontend API key**, and **Frontend model** in the app. Both model hosts must support OpenAI Chat Completions with function calling. Backend model credentials stay on the server. The development app stores its frontend credentials in private Android app storage. For a shared build, configure a proxy with a scoped token to keep provider credentials off the device.
+The server is single-tenant. Set `TASK_DB` to the persistent database location as needed.
 
-## Speech and notifications
+## Task completion
 
-**Speak** uses Android's on-device recognition API. It can use Rokid's built-in model if the target firmware exposes it through that API. Rokid's public Glass3 sample documents offline phrase commands and an online dictation SDK. A device-specific dictation adapter in `DeviceAsr.java` requires the exact glasses model, firmware, and the supported vendor API if it is exposed separately. Typed messages run through the same agent. The app requires microphone permission for speech and notification permission on Android 13 or newer. Force-stopping the app stops notification polling until the app is opened again.
+The page shows a completion banner when it observes a finished task. For notifications even while the page is closed, set `ROKID_SK`, `ROKID_ACCOUNT_ID` (with glasses bound to that account), and `ROKID_AGENT_ID` on the server. It queues a Rokid Cloud notification in the same SQLite transaction as each completion or failure, and retries failed sends with the task ID as the deduplication key. Keep Rokid credentials off the device and out of the repository.
 
-- [Rokid Glass3 voice SDK sample](https://github.com/RokidSupport/glass3_sdk_demo/blob/main/glassdemo/README.en.md)
-- [OpenAI function calling](https://developers.openai.com/api/docs/guides/function-calling)
+## Customize tools
 
-### Rokid AI Glasses (Gen 1), firmware 1.29.013
+- `aiui/lib/tools.js` defines the frontend tool registry. Each entry includes the model-facing description, required string arguments and an executor. `aiui/lib/agent.js` owns the model loop and calls the registry through its tool interface.
+- `backend/tools.py` registers task-agent tool schemas and Python handlers. Add search, retrieval, calculation or API integrations there. `backend/server.py` owns task lifecycle and the backend model loop.
+- Steering requeues the same task ID with revised guidance. Cancellation suppresses stale results. In-flight provider requests may finish. Interrupted jobs rerun from their stored goal and guidance after a restart.
 
-Rokid documents free-form speech recognition for agents running inside AIUI. Its API documentation does not establish offline operation or whether firmware 1.29.013 exposes the same provider to independently installed Android APKs. A device check is required before relying on built-in ASR for this APK.
-
-With USB debugging enabled and the glasses authorized, check the build and look for Android recognition providers:
-
-```sh
-adb devices -l
-adb shell getprop ro.product.model
-adb shell getprop ro.build.display.id
-adb shell cmd package query-services --brief -a android.speech.RecognitionService
-```
-
-The last command is an inventory check. To verify offline dictation, install the debug APK, disable the glasses' network connections, open the app, grant microphone permission and tap **Speak**. Say an original sentence. The transcript should appear as a **You** message before any model request completes. The APK reports an error if Android does not expose an on-device provider or recognition fails. Re-enable networking for normal agent use.
-
-- [Rokid AIUI speech recognition API](https://open.rokid.com/aiui/api/ai/speech-recognition?lang=en-US&version=0.19.0)
-
-## Customize agent tools
-
-- `app/src/main/java/dev/rokid/speech/FrontendTools.java` defines the frontend tools and their handlers. `Agent.java` holds the conversational instructions.
-- `backend/tools.py` pairs each backend function schema with a Python handler. The included `utc_time` tool shows the contract. Register your own search, retrieval, specialized computation, or API integrations there. Keep added handlers bounded and safe to retry.
-- `backend/server.py` holds backend task instructions and the worker loop. Steering requeues the same task ID with updated guidance. Cancellation suppresses stale results and stops further model and tool calls when the worker regains control. In-flight calls may finish. Interrupted jobs rerun from their stored goal and guidance after a server restart.
+[AIUI CLI](https://open.rokid.com/aiui/tools/cli) · [Speech recognition](https://open.rokid.com/aiui/api/ai/speech-recognition) · [Rokid Cloud notifications](https://open.rokid.com/aiui/cloud/notifications)

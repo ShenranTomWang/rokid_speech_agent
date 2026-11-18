@@ -10,24 +10,31 @@ from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
+from notifications import configured_sender, deliver
 from tools import TOOLS
 
 ACTIVE = ("queued", "running")
 
 
 class Tasks:
-    def __init__(self, path, complete):
+    def __init__(self, path, complete, notify=False):
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.lock = threading.RLock()
         self.pool = ThreadPoolExecutor(max_workers=4)
         self.complete = complete
+        self.notify = notify
         with self.db:
             self.db.execute("""
                 CREATE TABLE IF NOT EXISTS tasks (
                     id TEXT PRIMARY KEY, goal TEXT NOT NULL, status TEXT NOT NULL,
                     revision INTEGER NOT NULL DEFAULT 0, guidance TEXT NOT NULL DEFAULT '[]',
                     output TEXT NOT NULL DEFAULT ''
+                )
+            """)
+            self.db.execute("""
+                CREATE TABLE IF NOT EXISTS notification_outbox (
+                    id TEXT PRIMARY KEY, status TEXT NOT NULL, retry_at INTEGER NOT NULL DEFAULT 0
                 )
             """)
             self.db.execute("UPDATE tasks SET status='queued' WHERE status='running'")
@@ -93,10 +100,31 @@ class Tasks:
             status = "failed"
             output = f"Backend request failed ({type(error).__name__})."
         with self.lock, self.db:
-            self.db.execute(
+            changed = self.db.execute(
                 "UPDATE tasks SET status=?, output=? WHERE id=? AND revision=? AND status='running'",
                 (status, output, task_id, revision),
-            )
+            ).rowcount
+            if changed and self.notify:
+                self.db.execute(
+                    "INSERT INTO notification_outbox(id, status) VALUES (?, ?)", (task_id, status)
+                )
+
+    def next_notification(self):
+        with self.lock:
+            return self.db.execute("""
+                SELECT id, status FROM notification_outbox
+                WHERE retry_at <= CAST(strftime('%s', 'now') AS INTEGER) ORDER BY rowid LIMIT 1
+            """).fetchone()
+
+    def defer_notification(self, task_id):
+        with self.lock, self.db:
+            self.db.execute("""
+                UPDATE notification_outbox SET retry_at=CAST(strftime('%s', 'now') AS INTEGER)+60 WHERE id=?
+            """, (task_id,))
+
+    def ack_notification(self, task_id):
+        with self.lock, self.db:
+            self.db.execute("DELETE FROM notification_outbox WHERE id=?", (task_id,))
 
 
 def complete(task, current):
@@ -148,7 +176,10 @@ def serve():
     if not token:
         raise ValueError("AGENT_TOKEN must be nonempty")
     os.environ["BACKEND_MODEL"]
-    tasks = Tasks(os.getenv("TASK_DB", "tasks.sqlite"), complete)
+    sender = configured_sender()
+    tasks = Tasks(os.getenv("TASK_DB", "tasks.sqlite"), complete, notify=sender is not None)
+    if sender is not None:
+        threading.Thread(target=deliver, args=(tasks, sender), daemon=True).start()
 
     class Handler(BaseHTTPRequestHandler):
         def reply(self, status, data):
