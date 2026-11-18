@@ -9,7 +9,7 @@ Install Node.js 20+ and the Rokid CLI with `npm install -g @yodaos-pkg/aix-cli`.
 ```sh
 aix check ./aiui
 aix preview ./aiui --dev --launch
-aix pack ./aiui -o /tmp/rokid-speech-agent.aix
+aix pack ./aiui -o /tmp/rokid_speech_agent.aix
 ```
 
 With the glasses connected and authorized in Developer Mode:
