@@ -5,20 +5,26 @@
 </script>
 
 <script setup>
+import config from '../../config.js';
+import { demoTaskLabel, demoTurn, mockVoiceLevel } from '../../lib/demo.js';
 import { createCancellation } from '../../lib/http.js';
 import { runTurn } from '../../lib/agent.js';
-import { fields, loadSettings, read, write } from '../../lib/state.js';
+import { loadSettings, read, write } from '../../lib/state.js';
+import { transcriptOf } from '../../lib/voice.js';
 import { taskClient } from '../../tools/index.js';
 
 export default {
     data: {
-        tab: 'chat', chat: [], tasks: [], settingsFields: [], draft: '',
-        chatStatus: '', taskStatus: '', settingsStatus: '', listening: false, busy: false,
+        history: [], badges: [], extraTasks: 0, chatStatus: '', recording: false, cancellingDraft: false, draft: '', dotWidth: 8, dotHeight: 8,
     },
 
     onLoad() {
-        this.settings = loadSettings();
-        this.setData({ chat: read('chat', []) });
+        this.demo = config.demo === true;
+        this.demoTurns = 0;
+        this.demoTasks = new Map();
+        this.settings = this.demo ? {} : loadSettings();
+        this.chat = this.demo ? [] : read('chat', []);
+        this.setData({ history: [...this.chat] });
     },
 
     onShow() {
@@ -28,18 +34,33 @@ export default {
 
     onHide() {
         this.visible = false;
-        clearTimeout(this.pollTimer);
+        if (this.pollTimer != null) {
+            clearTimeout(this.pollTimer);
+            this.pollTimer = null;
+        }
         this.poll?.abort();
-        this.stopRecognition();
+        if (this.demoReply != null) {
+            clearTimeout(this.demoReply);
+            this.demoReply = null;
+        }
+        this.cancelVoice();
+        this.setData({ recording: false, chatStatus: '' });
     },
 
     onUnload() {
         this.onHide();
         this.turn?.abort();
+        for (const task of this.demoTasks.values()) {
+            clearTimeout(task.timer);
+        }
+        this.demoTasks.clear();
     },
 
     async refreshTasks() {
-        clearTimeout(this.pollTimer);
+        if (this.pollTimer != null) {
+            clearTimeout(this.pollTimer);
+            this.pollTimer = null;
+        }
         if (!this.visible || this.poll || !this.settings.taskUrl || !this.settings.taskToken) {
             return;
         }
@@ -52,23 +73,18 @@ export default {
                 throw new Error('Invalid task response.');
             }
             if (this.visible && !controller.aborted) {
-                const seen = new Set(read('seenTasks', []));
-                const finished = tasks.filter(task => ['completed', 'failed'].includes(task.status));
-                const latest = finished.find(task => !seen.has(task.id));
-                write('seenTasks', [...seen, ...finished.filter(task => !seen.has(task.id)).map(task => task.id)]);
-                const active = task => ['queued', 'running'].includes(task.status);
+                const active = tasks.filter(task => ['queued', 'running'].includes(task.status));
                 this.setData({
-                    tasks: tasks.filter(active).concat(tasks.filter(task => !active(task))),
-                    taskStatus: latest ? 'Task ' + latest.status + ' · ' + latest.goal
-                        : this.taskNotice || '',
+                    badges: active.slice(0, 2).map(task => ({
+                        id: task.id, label: task.goal.length > 16 ? task.goal.slice(0, 15) + '…' : task.goal,
+                        status: task.status,
+                    })),
+                    extraTasks: Math.max(0, active.length - 2),
                 });
-                if (latest) {
-                    this.taskNotice = 'Task ' + latest.status + ' · ' + latest.goal;
-                }
             }
         } catch (error) {
-            if (this.visible && this.poll === controller) {
-                this.setData({ taskStatus: 'Could not refresh tasks.' });
+            if (this.visible && !controller.aborted) {
+                this.setData({ badges: [], extraTasks: 0 });
             }
         } finally {
             clearTimeout(timeout);
@@ -81,110 +97,162 @@ export default {
         }
     },
 
-    openChat() {
-        this.setData({ tab: 'chat' });
+    onKeyUp(event) {
+        if (event.code === 'Backspace' && this.data.recording) {
+            event.preventDefault();
+            this.cancelVoice(true);
+        } else if (event.code === 'Enter') {
+            event.preventDefault();
+            if (this.demo) {
+                this.recordDemo();
+            } else {
+                this.toggleVoice();
+            }
+        }
     },
 
-    openTasks() {
-        this.setData({ tab: 'tasks' });
-        this.refreshTasks();
-    },
-
-    openSettings() {
-        this.stopRecognition();
-        this.pendingSettings = { ...this.settings };
+    updateDot(level) {
         this.setData({
-            tab: 'settings', settingsStatus: '',
-            settingsFields: fields.map(field => ({
-                ...field,
-                value: field.secret ? '' : this.settings[field.key],
-                placeholder: field.secret && this.settings[field.key] ? 'Saved · enter to replace' : '',
-            })),
+            dotWidth: 8 + Math.round(level * 4),
+            dotHeight: 8 + Math.round(level * 12),
         });
     },
 
-    editSetting(event) {
-        this.pendingSettings[event.currentTarget.dataset.key] = event.detail.value;
-    },
-
-    saveSettings() {
-        const settings = Object.fromEntries(
-            Object.entries(this.pendingSettings).map(([key, value]) => [key, value.trim()])
-        );
-        if (!settings.model || !settings.modelUrl) {
-            this.setData({ settingsStatus: 'Enter the model and API URL.' });
+    recordDemo() {
+        if (!this.demo || this.data.recording || this.data.cancellingDraft || this.demoReply != null) {
             return;
         }
-        write('settings', settings);
-        this.settings = settings;
-        this.poll?.abort();
-        this.setData({ tasks: [], taskStatus: '', settingsFields: [] });
-        this.taskNotice = '';
-        this.openChat();
-        this.refreshTasks();
+        const [input, reply] = demoTurn(this.demoTurns);
+        const words = input.split(' ');
+        const start = Date.now();
+        this.setData({ recording: true, draft: '', chatStatus: '' });
+        this.demoPulse = setInterval(() => {
+            const elapsed = Date.now() - start;
+            this.updateDot(mockVoiceLevel(elapsed));
+            const count = Math.min(words.length, 1 + Math.floor(elapsed * words.length / 4000));
+            this.setData({ draft: words.slice(0, count).join(' ') });
+        }, 80);
+        this.demoRecording = setTimeout(() => {
+            this.cancelVoice();
+            this.chat.push({ role: 'user', content: input });
+            this.setData({ history: [...this.chat], chatStatus: 'Thinking…' });
+            this.demoReply = setTimeout(() => {
+                this.demoReply = null;
+                this.demoTurns += 1;
+                let response = reply;
+                if (this.demoTurns % 2 === 0) {
+                    const id = 'demo_' + this.demoTurns;
+                    const label = demoTaskLabel(this.demoTurns);
+                    const timer = setTimeout(() => {
+                        this.demoTasks.delete(id);
+                        this.updateDemoBadges();
+                    }, 30000);
+                    this.demoTasks.set(id, { label, timer });
+                    this.updateDemoBadges();
+                    response += ' I started a task for ' + label.toLowerCase() + '.';
+                }
+                this.chat.push({ role: 'assistant', content: response });
+                this.setData({ history: [...this.chat], chatStatus: '' });
+            }, 650);
+        }, 4000);
     },
 
-    updateDraft(event) {
-        this.setData({ draft: event.detail.value });
+    updateDemoBadges() {
+        const active = Array.from(this.demoTasks, ([id, task]) => ({
+            id, label: task.label, status: 'running',
+        })).reverse();
+        this.setData({ badges: active.slice(0, 2), extraTasks: Math.max(0, active.length - 2) });
     },
 
-    sendDraft() {
-        if (!this.data.busy && this.data.draft.trim()) {
-            const text = this.data.draft.trim();
-            this.setData({ draft: '' });
-            this.send(text);
-        }
-    },
-
-    speak() {
-        if (this.data.busy) {
+    toggleVoice() {
+        if (this.turn || this.data.cancellingDraft) {
             return;
         }
         if (this.recognition) {
-            this.recognition.stop();
+            if (this.data.recording) {
+                this.setData({ recording: false, draft: '', chatStatus: 'Finalizing transcript…' });
+                this.recognition.stop();
+            }
             return;
         }
         if (typeof SpeechRecognition !== 'function') {
             this.setData({ chatStatus: 'Speech recognition is unavailable on this runtime.' });
             return;
         }
+
         const recognition = new SpeechRecognition();
+        recognition.continuous = true;
+        recognition.interimResults = true;
         this.recognition = recognition;
-        recognition.onresult = event => {
-            const result = event.results[event.resultIndex ?? 0];
-            const text = result?.[0]?.transcript?.trim();
-            if (this.recognition === recognition && result?.isFinal !== false && text) {
-                this.stopRecognition();
-                this.send(text);
+        this.finalTranscript = '';
+        this.setData({ recording: true, draft: '', chatStatus: '' });
+        this.updateDot(0);
+        recognition.onspeechstart = () => {
+            if (this.recognition === recognition) {
+                this.updateDot(0.8);
             }
         };
-        recognition.onerror = event => {
+        recognition.onspeechend = () => {
             if (this.recognition === recognition) {
-                this.stopRecognition();
-                this.setData({ chatStatus: 'Speech error · ' + (event.error || 'recognition failed') });
+                this.updateDot(0);
+            }
+        };
+        recognition.onresult = event => {
+            if (this.recognition === recognition) {
+                this.finalTranscript = transcriptOf(event.results, true);
+                this.setData({ draft: transcriptOf(event.results) });
             }
         };
         recognition.onend = () => {
             if (this.recognition === recognition) {
+                const text = this.finalTranscript;
                 this.recognition = null;
-                this.setData({ listening: false, chatStatus: 'No speech recognized.' });
+                this.setData({ recording: false, draft: '', chatStatus: text ? '' : 'No speech recognized.' });
+                if (text) {
+                    this.send(text);
+                }
+            }
+        };
+        recognition.onerror = event => {
+            if (this.recognition === recognition) {
+                this.cancelVoice();
+                this.setData({ chatStatus: event.message || 'Speech recognition failed.' });
             }
         };
         try {
             recognition.start();
-            this.setData({ listening: true, chatStatus: 'Listening…' });
         } catch (error) {
-            this.stopRecognition();
-            this.setData({ chatStatus: 'Could not start speech recognition.' });
+            this.cancelVoice();
+            this.setData({ chatStatus: error.message || 'Could not start speech recognition.' });
         }
     },
 
-    stopRecognition() {
-        if (this.recognition) {
-            const recognition = this.recognition;
-            this.recognition = null;
-            recognition.abort();
-            this.setData({ listening: false, chatStatus: '' });
+    cancelVoice(animate = false) {
+        if (this.cancelAnimationTimer != null) {
+            clearTimeout(this.cancelAnimationTimer);
+            this.cancelAnimationTimer = null;
+        }
+        if (this.demoRecording != null) {
+            clearTimeout(this.demoRecording);
+            this.demoRecording = null;
+        }
+        if (this.demoPulse != null) {
+            clearInterval(this.demoPulse);
+            this.demoPulse = null;
+        }
+        const recognition = this.recognition;
+        this.recognition = null;
+        this.finalTranscript = '';
+        recognition?.abort();
+        const reset = { recording: false, cancellingDraft: false, draft: '', dotWidth: 8, dotHeight: 8, chatStatus: '' };
+        if (animate) {
+            this.setData({ recording: false, cancellingDraft: true, chatStatus: 'Draft cancelled' });
+            this.cancelAnimationTimer = setTimeout(() => {
+                this.cancelAnimationTimer = null;
+                this.setData(reset);
+            }, 260);
+        } else {
+            this.setData(reset);
         }
     },
 
@@ -192,20 +260,21 @@ export default {
         if (this.turn) {
             return;
         }
-        this.stopRecognition();
         const controller = createCancellation();
         const timeout = setTimeout(() => controller.abort(), 90000);
         this.turn = controller;
         const settings = this.settings;
-        const chat = [...this.data.chat, { role: 'user', content }].slice(-80);
-        this.setData({ chat, busy: true, chatStatus: 'Thinking…' });
+        const chat = [...this.chat, { role: 'user', content }].slice(-80);
+        this.chat = chat;
+        this.setData({ history: [...chat], chatStatus: 'Thinking…' });
         try {
             write('chat', chat);
             const reply = await runTurn(chat, settings, taskClient(settings, controller.signal), controller);
             if (!controller.aborted) {
                 const updated = [...chat, { role: 'assistant', content: reply }].slice(-80);
                 write('chat', updated);
-                this.setData({ chat: updated, chatStatus: '' });
+                this.chat = updated;
+                this.setData({ history: [...updated], chatStatus: '' });
             }
         } catch (error) {
             if (this.turn === controller) {
@@ -215,7 +284,6 @@ export default {
             clearTimeout(timeout);
             if (this.turn === controller) {
                 this.turn = null;
-                this.setData({ busy: false });
                 this.refreshTasks();
             }
         }
@@ -224,110 +292,119 @@ export default {
 </script>
 
 <page>
-    <view class="screen">
-        <view class="tabs">
-            <button class="action" bindtap="openChat">Chat</button>
-            <button class="action" bindtap="openTasks">Tasks</button>
-            <button class="action" bindtap="openSettings">Settings</button>
+    <view class="history">
+        <view ink:for="{{history}}" class="message">
+            <text class="speaker">{{item.role == 'user' ? 'YOU' : 'AGENT'}}</text>
+            <text>{{item.content}}</text>
         </view>
-
-        <view wx:if="{{taskStatus}}" class="status"><text>{{taskStatus}}</text></view>
-        <view wx:if="{{tab == 'chat'}}" class="panel">
-            <scroll-view class="body" scroll-y="{{true}}">
-                <view wx:for="{{chat}}" wx:key="index" class="entry">
-                    <text class="label">{{item.role == 'user' ? 'YOU' : 'AGENT'}}</text>
-                    <text>{{item.content}}</text>
+        <view ink:if="{{recording || cancellingDraft}}"
+            class="message {{cancellingDraft ? 'draft_cancelling' : ''}}">
+            <text class="speaker">YOU</text>
+            <view class="draft_row">
+                <view class="dot_slot">
+                    <view class="record_dot" style="width: {{dotWidth}}px; height: {{dotHeight}}px;"></view>
                 </view>
-            </scroll-view>
-            <text wx:if="{{chatStatus}}" class="status">{{chatStatus}}</text>
-            <view class="composer">
-                <input class="draft" placeholder="Message" value="{{draft}}" bindinput="updateDraft"/>
-                <button class="action" bindtap="sendDraft" disabled="{{busy}}">Send</button>
-                <button class="action" bindtap="speak" disabled="{{busy}}">{{listening ? 'Finish' : 'Speak'}}</button>
+                <text class="draft_text">{{draft || 'Listening…'}}</text>
             </view>
         </view>
+    </view>
 
-        <view wx:elif="{{tab == 'tasks'}}" class="panel">
-            <scroll-view class="body" scroll-y="{{true}}">
-                <text wx:if="{{!tasks.length}}">No tasks to show. Check the task server in Settings.</text>
-                <view wx:for="{{tasks}}" wx:key="id" class="entry">
-                    <text class="label">{{item.status}}</text>
-                    <text>{{item.goal}}</text>
-                    <text wx:if="{{item.output}}">{{item.output}}</text>
-                </view>
-            </scroll-view>
+    <view ink:if="{{badges.length}}" class="badges">
+        <view ink:for="{{badges}}" ink:key="id" class="badge">
+            <text>{{item.status}} · {{item.label}}</text>
         </view>
+        <view ink:if="{{extraTasks}}" class="badge"><text>+{{extraTasks}}</text></view>
+    </view>
 
-        <view wx:else class="panel">
-            <scroll-view class="body" scroll-y="{{true}}">
-                <view wx:for="{{settingsFields}}" wx:key="key" class="entry">
-                    <text>{{item.label}}</text>
-                    <input class="field" value="{{item.value}}" placeholder="{{item.placeholder}}"
-                        data-key="{{item.key}}" bindinput="editSetting"/>
-                </view>
-            </scroll-view>
-            <text wx:if="{{settingsStatus}}" class="status">{{settingsStatus}}</text>
-            <button class="action" bindtap="saveSettings">Save settings</button>
-        </view>
+    <view class="voice" bindtap="recordDemo">
+        <text class="status">{{chatStatus || (recording ? 'Backspace to cancel' : 'Enter to record')}}</text>
     </view>
 </page>
 
 <style>
-.screen {
-    display: flex;
-    flex-direction: column;
+.history {
     width: 100%;
-    height: 100%;
-    padding: 12px 16px;
+    box-sizing: border-box;
+    padding: 46px 18px 46px;
     color: #40ff5e;
-    background-color: #000000;
     font-size: 16px;
 }
 
-.tabs, .composer {
-    display: flex;
-    flex-direction: row;
-    align-items: center;
-}
-
-.panel, .body {
-    flex: 1;
-    min-height: 0;
-}
-
-.panel, .entry {
+.message {
     display: flex;
     flex-direction: column;
+    padding: 8px 0;
 }
 
-.entry, .status {
-    padding: 6px 0;
-    border-bottom: 1px solid rgba(64, 255, 94, 0.24);
-}
-
-.label, .status {
+.speaker, .badge, .status {
     font-size: 13px;
 }
 
-.label {
+.speaker {
     font-weight: 600;
 }
 
-.action, .field, .draft {
+.badges {
+    position: fixed;
+    top: 8px;
+    right: 16px;
+    display: flex;
+    flex-direction: row;
     color: #40ff5e;
-    background-color: #000000;
+}
+
+.badge {
+    margin-left: 4px;
+    padding: 3px 5px;
     border: 1px solid rgba(64, 255, 94, 0.48);
-    border-radius: 4px;
-    min-height: 32px;
-    padding: 4px 8px;
+    border-radius: 8px;
+    background-color: #000000;
 }
 
-.action {
-    margin-right: 6px;
+.voice {
+    position: fixed;
+    bottom: 8px;
+    left: 0;
+    right: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    color: #40ff5e;
 }
 
-.draft {
+.draft_row {
+    display: flex;
+    flex-direction: row;
+}
+
+.draft_cancelling {
+    animation: draft_dismiss 220ms ease-out forwards;
+}
+
+@keyframes draft_dismiss {
+    from { opacity: 1; transform: translateX(0); }
+    to { opacity: 0; transform: translateX(-12px); }
+}
+
+.dot_slot {
+    display: flex;
+    width: 22px;
+    height: 20px;
+    align-items: center;
+    justify-content: center;
+}
+
+.record_dot {
+    border-radius: 8px;
+    background-color: #40ff5e;
+}
+
+.draft_text {
     flex: 1;
-    margin-right: 6px;
+    min-width: 0;
+}
+
+.status {
+    text-align: center;
 }
 </style>

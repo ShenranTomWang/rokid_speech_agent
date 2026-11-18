@@ -1,6 +1,6 @@
 # Rokid Speech Agent
 
-The AIUI frontend uses Rokid's host speech recognition, keeps a local chat history across page launches, and calls a configurable OpenAI-compatible chat model. It delegates longer work to a Python task server. Tasks run independently of the glasses page and are persisted in SQLite. The task tab shows active and finished tasks.
+The AIUI frontend uses Rokid's host speech recognition, keeps a local chat history across page launches, and calls a configurable OpenAI-compatible chat model. It delegates longer work to a Python task server. Tasks run independently of the glasses page and are persisted in SQLite. The chat panel shows task badges while work is active.
 
 ## Preview and run on glasses
 
@@ -21,7 +21,15 @@ aix install ./aiui
 aix launch-page ./aiui
 ```
 
-Target hardware is Rokid AI Glasses Gen 1, firmware `1.29.013`. Confirm that its installed AIUI runtime supports the package, microphone capture, speech recognition and settings entry. To check offline dictation separately from the network-dependent model, disable glasses networking, tap **Speak**, and verify an original sentence appears as a **YOU** message. App speech access and offline recognition on that firmware require hardware verification.
+Target hardware is Rokid AI Glasses Gen 1, firmware `1.29.013`. Confirm that its installed AIUI runtime supports the package, microphone capture, speech recognition and key input. To check offline dictation separately from the network-dependent model, disable glasses networking, press **Enter** to start live transcription and **Enter** again to finish, and verify an original sentence appears as a **YOU** message. App speech access and offline recognition on that firmware require hardware verification.
+
+## Glasses controls
+
+Press **Enter** to start live speech recognition and again to finish. The draft user message shows interim text when supported by the host. Press **Backspace** while recording to discard the draft. The demo uses a simulated amplitude to shape the green dot. Live mode uses speech activity events because the host recognition API does not report audio amplitude. **Up** and **Down** scroll the conversation. Active tasks appear as badges at the top right.
+
+## Mock demo
+
+Set `demo: true` in `aiui/config.js` to preview the workflow with local simulated events. Press **Enter** on the glasses or click the recording prompt in the AIX browser preview to run a four-second recording simulation. Every second completed query starts a simulated task that stays visible for 30 seconds. Record several queries to see overlapping task badges. Demo mode uses no microphone, model API, task server, or saved conversation. Both modes use a green inline recording dot.
 
 ## Task server and model configuration
 
@@ -36,17 +44,30 @@ export BACKEND_OPENAI_KEY
 python3 backend/server.py
 ```
 
-Expose the task server via an HTTPS reverse proxy and open **Settings** on the glasses. Enter its HTTPS base URL and `AGENT_TOKEN`. Enter the frontend OpenAI-compatible base URL (typically including `/v1`), model and API key or proxy token. Use a scoped token and keep the provider key on the proxy for a shared deployment. Settings and chat are stored in AIUI local storage. Both model hosts need Chat Completions with function calling. Browser preview requests also require the configured endpoints to allow the preview origin when they are cross-origin.
+Expose the task server via an HTTPS reverse proxy. Configure a private build in `aiui/config.js` with the task server's HTTPS URL and `AGENT_TOKEN`, plus the frontend model information:
+
+```js
+export default {
+    modelUrl: 'https://api.openai.com/v1',
+    model: 'gpt-4o-mini',
+    modelKey: '<model key or proxy token>',
+    taskUrl: 'https://tasks.example.com',
+    taskToken: '<AGENT_TOKEN>',
+    searchKey: '<optional Brave Search key>',
+};
+```
+
+Earlier values saved on the same AIUI installation still work, and explicitly configured fields override them. Treat packages built with keys as private and keep credentials out of version control. Use a scoped token and keep the provider key on the proxy for a shared deployment. Chat history is stored in AIUI local storage. Both model hosts need Chat Completions with function calling. Browser preview requests also require the configured endpoints to allow the preview origin when they are cross-origin.
 
 The server is single-tenant. Set `TASK_DB` to the persistent database location as needed.
 
 ## Task completion
 
-The page shows a completion banner when it observes a finished task. For notifications even while the page is closed, set `ROKID_SK`, `ROKID_ACCOUNT_ID` (with glasses bound to that account), and `ROKID_AGENT_ID` on the server. It queues a Rokid Cloud notification in the same SQLite transaction as each completion or failure, and retries failed sends with the task ID as the deduplication key. Keep Rokid credentials off the device and out of the repository.
+To receive completion notifications even while the page is closed, set `ROKID_SK`, `ROKID_ACCOUNT_ID` (with glasses bound to that account), and `ROKID_AGENT_ID` on the server. It queues a Rokid Cloud notification in the same SQLite transaction as each completion or failure, and retries failed sends with the task ID as the deduplication key. Keep Rokid credentials off the device and out of the repository.
 
 ## Frontend web search
 
-Enter a **Brave Search API key** in the AIUI **Settings** to enable `web_search`. The glasses call Brave over HTTPS and receive up to five results with titles, URLs, and snippets. The frontend model uses those results to answer with source URLs. The key is stored in AIUI local storage. Browser preview is subject to Brave's CORS policy. Verify live search on glasses. Task delegation, status, steering, and cancellation use the task server.
+Set `searchKey` in the private AIUI configuration to enable `web_search`. The glasses call Brave over HTTPS and receive up to five results with titles, URLs, and snippets. The frontend model uses those results to answer with source URLs. Browser preview is subject to Brave's CORS policy. Verify live search on glasses. Task delegation, status, steering, and cancellation use the task server.
 
 ## Customize tools
 
