@@ -44,10 +44,14 @@ The server is single-tenant. Set `TASK_DB` to the persistent database location a
 
 The page shows a completion banner when it observes a finished task. For notifications even while the page is closed, set `ROKID_SK`, `ROKID_ACCOUNT_ID` (with glasses bound to that account), and `ROKID_AGENT_ID` on the server. It queues a Rokid Cloud notification in the same SQLite transaction as each completion or failure, and retries failed sends with the task ID as the deduplication key. Keep Rokid credentials off the device and out of the repository.
 
+## Frontend web search
+
+Enter a **Brave Search API key** in the AIUI **Settings** to enable `web_search`. The glasses call Brave over HTTPS and receive up to five results with titles, URLs, and snippets. The frontend model uses those results to answer with source URLs. The key is stored in AIUI local storage. Browser preview is subject to Brave's CORS policy. Verify live search on glasses. Task delegation, status, steering, and cancellation use the task server.
+
 ## Customize tools
 
-- `aiui/lib/tools.js` defines the frontend tool registry. Each entry includes the model-facing description, required string arguments and an executor. `aiui/lib/agent.js` owns the model loop and calls the registry through its tool interface.
-- `backend/tools.py` registers task-agent tool schemas and Python handlers. Add search, retrieval, calculation or API integrations there. `backend/server.py` owns task lifecycle and the backend model loop.
+- Frontend tools live in `aiui/tools/`. Add one JavaScript file per tool, call `register({ name, description, fields }, handler)`, and import the module from `aiui/tools/index.js`. A handler receives decoded arguments and a context containing settings, the cancellation signal, and a task-server request function. Use the latter for delegation-related tools.
+- Backend tools live in `backend/tools/`. Add one Python file per tool, decorate the callable with `@register(name, description, parameters)`, and import the module from `backend/tools/__init__.py`. The optional parameters argument is a JSON Schema object.
 - Steering requeues the same task ID with revised guidance. Cancellation suppresses stale results. In-flight provider requests may finish. Interrupted jobs rerun from their stored goal and guidance after a restart.
 
 [AIUI CLI](https://open.rokid.com/aiui/tools/cli) · [Speech recognition](https://open.rokid.com/aiui/api/ai/speech-recognition) · [Rokid Cloud notifications](https://open.rokid.com/aiui/cloud/notifications)

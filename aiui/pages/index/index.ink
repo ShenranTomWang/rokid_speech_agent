@@ -8,7 +8,7 @@
 import { createCancellation } from '../../lib/http.js';
 import { runTurn } from '../../lib/agent.js';
 import { fields, loadSettings, read, write } from '../../lib/state.js';
-import { taskClient } from '../../lib/tools.js';
+import { taskClient } from '../../tools/index.js';
 
 export default {
     data: {
