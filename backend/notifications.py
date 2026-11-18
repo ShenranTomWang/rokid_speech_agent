@@ -19,7 +19,7 @@ def configured_sender():
         data = {
             "message_id": task_id,
             "account_id": account,
-            "message": {"agent_id": agent, "content": f"Speech Agent task {status}. Open Tasks to view it."},
+            "message": {"agent_id": agent, "content": f"Speech Agent task {status}. Open Speech Agent to view it."},
         }
         request = urllib.request.Request(
             "https://rcs.rokid.com/metis/callback/message",

@@ -65,6 +65,8 @@ The server is single-tenant. Set `TASK_DB` to the persistent database location a
 
 To receive completion notifications even while the page is closed, set `ROKID_SK`, `ROKID_ACCOUNT_ID` (with glasses bound to that account), and `ROKID_AGENT_ID` on the server. It queues a Rokid Cloud notification in the same SQLite transaction as each completion or failure, and retries failed sends with the task ID as the deduplication key. Keep Rokid credentials off the device and out of the repository.
 
+Finished tasks stay in the server's SQLite inbox until the frontend saves the result to chat and acknowledges it. On open, reconnect, and during visible polling, the page fetches pending results. If an acknowledgment is lost, task IDs prevent duplicate chat entries. The inbox replays existing unacknowledged results from the same database. Acknowledgments apply to this single-tenant deployment and assume one logical frontend. Rokid push acceptance is independent of the frontend receipt.
+
 ## Frontend web search
 
 Set `searchKey` in the private AIUI configuration to enable `web_search`. The glasses call Brave over HTTPS and receive up to five results with titles, URLs, and snippets. The frontend model uses those results to answer with source URLs. Browser preview is subject to Brave's CORS policy. Verify live search on glasses. Task delegation, status, steering, and cancellation use the task server.

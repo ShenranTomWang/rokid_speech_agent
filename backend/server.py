@@ -37,6 +37,11 @@ class Tasks:
                     id TEXT PRIMARY KEY, status TEXT NOT NULL, retry_at INTEGER NOT NULL DEFAULT 0
                 )
             """)
+            self.db.execute("""
+                CREATE TABLE IF NOT EXISTS completion_receipts (
+                    task_id TEXT PRIMARY KEY REFERENCES tasks(id)
+                )
+            """)
             self.db.execute("UPDATE tasks SET status='queued' WHERE status='running'")
         for task in self.list():
             if task["status"] == "queued":
@@ -45,6 +50,24 @@ class Tasks:
     def list(self):
         with self.lock:
             return [dict(row) for row in self.db.execute("SELECT * FROM tasks ORDER BY rowid DESC")]
+
+    def pending_completions(self):
+        with self.lock:
+            rows = self.db.execute("""
+                SELECT t.id, t.goal, t.status, t.output
+                FROM tasks AS t
+                WHERE t.status IN ('completed', 'failed', 'cancelled')
+                    AND NOT EXISTS (SELECT 1 FROM completion_receipts AS r WHERE r.task_id=t.id)
+                ORDER BY t.rowid LIMIT 20
+            """)
+            return [dict(row) for row in rows]
+
+    def acknowledge_completions(self, ids):
+        with self.lock, self.db:
+            self.db.executemany("""
+                INSERT OR IGNORE INTO completion_receipts(task_id)
+                SELECT id FROM tasks WHERE id=? AND status IN ('completed', 'failed', 'cancelled')
+            """, [(task_id,) for task_id in ids])
 
     def get(self, task_id):
         with self.lock:
@@ -198,7 +221,11 @@ def serve():
             path = urlsplit(self.path).path.strip("/").split("/")
             if self.command == "GET" and path == ["tasks"]:
                 return 200, tasks.list()
-            if self.command != "POST" or path[0] != "tasks":
+            if self.command == "GET" and path == ["task-completions"]:
+                return 200, tasks.pending_completions()
+            if self.command != "POST" or (
+                path[0] != "tasks" and path != ["task-completions", "ack"]
+            ):
                 return 404, {"error": "Unknown route"}
             size = int(self.headers.get("Content-Length", 0))
             if not 0 < size <= 65536:
@@ -206,6 +233,14 @@ def serve():
             body = json.loads(self.rfile.read(size))
             if not isinstance(body, dict):
                 raise ValueError("Expected an object")
+            if path == ["task-completions", "ack"]:
+                ids = body.get("ids")
+                if not isinstance(ids, list) or not 1 <= len(ids) <= 20:
+                    raise ValueError("Expected between 1 and 20 completion IDs")
+                if any(not isinstance(task_id, str) or len(task_id) != 36 for task_id in ids):
+                    raise ValueError("Invalid completion ID")
+                tasks.acknowledge_completions(ids)
+                return 200, {"ok": True}
             if path == ["tasks"]:
                 return 201, tasks.create(required_text(body, "goal"))
             if len(path) == 3 and path[2] in ("steer", "cancel"):

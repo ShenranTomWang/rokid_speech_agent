@@ -23,7 +23,9 @@ export default {
         this.demoTurns = 0;
         this.demoTasks = new Map();
         this.settings = this.demo ? {} : loadSettings();
-        this.chat = this.demo ? [] : read('chat', []);
+        const saved = this.demo ? {} : read('conversation', null) || { chat: read('chat', []) };
+        this.chat = saved.chat || [];
+        this.completionIds = new Set(saved.completionIds || []);
         this.setData({ history: [...this.chat] });
     },
 
@@ -56,6 +58,54 @@ export default {
         this.demoTasks.clear();
     },
 
+    onNetworkStatus(event) {
+        if (event.online) {
+            this.refreshTasks();
+        }
+    },
+
+    saveConversation(chat, completionIds = this.completionIds) {
+        write('conversation', { chat, completionIds: [...completionIds] });
+        this.chat = chat;
+        this.completionIds = completionIds;
+    },
+
+    async syncCompletions(client, controller) {
+        const items = await client.completions();
+        if (controller.aborted || !this.visible || !Array.isArray(items) || !items.length) {
+            return;
+        }
+        const ids = new Set(this.completionIds);
+        const chat = [...this.chat];
+        const acknowledged = [];
+        for (const item of items) {
+            if (!item || typeof item.id !== 'string' || typeof item.goal !== 'string'
+                || typeof item.output !== 'string' || !['completed', 'failed', 'cancelled'].includes(item.status)) {
+                continue;
+            }
+            acknowledged.push(item.id);
+            if (!ids.has(item.id)) {
+                const heading = 'Task ' + item.status + ' · ' + item.goal;
+                chat.push({
+                    role: 'assistant', completion: true,
+                    content: item.output ? heading + '\n' + item.output : heading,
+                });
+                ids.add(item.id);
+            }
+        }
+        if (!acknowledged.length) {
+            return;
+        }
+        if (ids.size !== this.completionIds.size) {
+            const updated = chat.slice(-80);
+            this.saveConversation(updated, ids);
+            this.setData({ history: [...updated] });
+        }
+        if (!controller.aborted && this.visible) {
+            await client.acknowledge(acknowledged);
+        }
+    },
+
     async refreshTasks() {
         if (this.pollTimer != null) {
             clearTimeout(this.pollTimer);
@@ -68,7 +118,15 @@ export default {
         const timeout = setTimeout(() => controller.abort(), 8000);
         this.poll = controller;
         try {
-            const tasks = await taskClient(this.settings, controller.signal).list();
+            const client = taskClient(this.settings, controller.signal);
+            const [status] = await Promise.allSettled([
+                client.list(),
+                this.syncCompletions(client, controller),
+            ]);
+            if (status.status === 'rejected') {
+                throw status.reason;
+            }
+            const tasks = status.value;
             if (!Array.isArray(tasks)) {
                 throw new Error('Invalid task response.');
             }
@@ -265,15 +323,14 @@ export default {
         this.turn = controller;
         const settings = this.settings;
         const chat = [...this.chat, { role: 'user', content }].slice(-80);
-        this.chat = chat;
-        this.setData({ history: [...chat], chatStatus: 'Thinking…' });
         try {
-            write('chat', chat);
-            const reply = await runTurn(chat, settings, taskClient(settings, controller.signal), controller);
+            this.saveConversation(chat);
+            this.setData({ history: [...chat], chatStatus: 'Thinking…' });
+            const messages = chat.filter(message => !message.completion);
+            const reply = await runTurn(messages, settings, taskClient(settings, controller.signal), controller);
             if (!controller.aborted) {
-                const updated = [...chat, { role: 'assistant', content: reply }].slice(-80);
-                write('chat', updated);
-                this.chat = updated;
+                const updated = [...this.chat, { role: 'assistant', content: reply }].slice(-80);
+                this.saveConversation(updated);
                 this.setData({ history: [...updated], chatStatus: '' });
             }
         } catch (error) {

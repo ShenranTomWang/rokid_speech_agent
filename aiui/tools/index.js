@@ -10,6 +10,8 @@ export function taskClient(settings, signal) {
     const send = (path, body) => request(settings.taskUrl, path, settings.taskToken, body, signal);
     return {
         list: () => send('/tasks'),
+        completions: () => send('/task-completions'),
+        acknowledge: ids => send('/task-completions/ack', { ids }),
         definitions: Array.from(tools.values(), tool => ({
             type: 'function',
             function: {
