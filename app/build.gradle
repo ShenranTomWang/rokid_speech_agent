@@ -1,0 +1,19 @@
+plugins {
+    id 'com.android.application' version '8.9.2'
+}
+android {
+    namespace 'dev.rokid.speech'
+    compileSdk 35
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    defaultConfig {
+        applicationId 'dev.rokid.speech'
+        minSdk 31
+        targetSdk 33
+        versionCode 1
+        versionName '0.1.0'
+    }
+}
