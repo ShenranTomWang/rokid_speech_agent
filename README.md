@@ -29,7 +29,7 @@ Press **Enter** to start live speech recognition and again to finish. The draft 
 
 ## Mock demo
 
-Set `demo: true` in `aiui/config.js` to preview the workflow with local simulated events. Press **Enter** on the glasses or click the recording prompt in the AIX browser preview to run a four-second recording simulation. Every second completed query starts a simulated task that stays visible for 30 seconds. Record several queries to see overlapping task badges. Demo mode uses no microphone, model API, task server, or saved conversation. Both modes use a green inline recording dot.
+Set `demo: true` in `aiui/config.js` to preview the workflow with local simulated events. Press **Enter** on the glasses or click the recording prompt in the AIX browser preview to run a four-second recording simulation. The first simulated query starts a task that finishes after 12 seconds. The reply appears in chat under **Subagent - <task title>** with the original request quoted. Every other query starts another task. Demo mode uses no microphone, model API, task server, or saved conversation. Both modes use a green inline recording dot.
 
 ## Task server and model configuration
 
@@ -65,7 +65,7 @@ The server is single-tenant. Set `TASK_DB` to the persistent database location a
 
 To receive completion notifications even while the page is closed, set `ROKID_SK`, `ROKID_ACCOUNT_ID` (with glasses bound to that account), and `ROKID_AGENT_ID` on the server. It queues a Rokid Cloud notification in the same SQLite transaction as each completion or failure, and retries failed sends with the task ID as the deduplication key. Keep Rokid credentials off the device and out of the repository.
 
-Finished tasks stay in the server's SQLite inbox until the frontend saves the result to chat and acknowledges it. On open, reconnect, and during visible polling, the page fetches pending results. If an acknowledgment is lost, task IDs prevent duplicate chat entries. The inbox replays existing unacknowledged results from the same database. Acknowledgments apply to this single-tenant deployment and assume one logical frontend. Rokid push acceptance is independent of the frontend receipt.
+Finished tasks stay in SQLite after delivery. Acknowledgment clears them from the pending inbox. The page appends the backend's final reply directly to chat under **Subagent - <task title>**, without calling the frontend model. New results quote the user message that triggered delegation or reuse. Older records may lack the original message. On open, reconnect, and during visible polling, the page fetches pending results. If an acknowledgment is lost, task IDs prevent duplicate chat entries. The inbox replays existing unacknowledged results from the same database. Acknowledgments apply to this single-tenant deployment and assume one logical frontend. Rokid push acceptance is independent of the frontend receipt.
 
 ## Frontend web search
 
@@ -75,6 +75,7 @@ Set `searchKey` in the private AIUI configuration to enable `web_search`. The gl
 
 - Frontend tools live in `aiui/tools/`. Add one JavaScript file per tool, call `register({ name, description, fields }, handler)`, and import the module from `aiui/tools/index.js`. A handler receives decoded arguments and a context containing settings, the cancellation signal, and a task-server request function. Use the latter for delegation-related tools.
 - Backend tools live in `backend/tools/`. Add one Python file per tool, decorate the callable with `@register(name, description, parameters)`, and import the module from `backend/tools/__init__.py`. The optional parameters argument is a JSON Schema object.
+- `list_active_tasks` lists queued and running tasks. `list_all_tasks` includes historical tasks and final replies. `reuse_task` queues a follow-up with a new ID, using the completed task’s goal, steering instructions, and final reply as context. Earlier records remain available.
 - Steering requeues the same task ID with revised guidance. Cancellation suppresses stale results. In-flight provider requests may finish. Interrupted jobs rerun from their stored goal and guidance after a restart.
 
 [AIUI CLI](https://open.rokid.com/aiui/tools/cli) · [Speech recognition](https://open.rokid.com/aiui/api/ai/speech-recognition) · [Rokid Cloud notifications](https://open.rokid.com/aiui/cloud/notifications)

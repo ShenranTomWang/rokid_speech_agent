@@ -14,10 +14,19 @@ export function demoTurn(number) {
     return followUps[(number - 1) % followUps.length];
 }
 
-const taskLabels = ['Route ideas', 'Flexible itinerary', 'Coffee options', 'Packing notes'];
+const tasks = [
+    {
+        label: 'Vancouver itinerary',
+        output: 'Start at English Bay, walk part of the seawall, then stop for lunch in the West End.',
+    },
+    {
+        label: 'Saturday follow-up',
+        output: 'Keep a light layer handy and leave the afternoon open for coffee or a longer walk.',
+    },
+];
 
-export function demoTaskLabel(completedTurns) {
-    return taskLabels[(completedTurns / 2 - 1) % taskLabels.length];
+export function demoTask(completedTurns) {
+    return tasks[((completedTurns - 1) / 2) % tasks.length];
 }
 
 export function mockVoiceLevel(elapsed) {

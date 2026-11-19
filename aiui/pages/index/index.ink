@@ -6,12 +6,41 @@
 
 <script setup>
 import config from '../../config.js';
-import { demoTaskLabel, demoTurn, mockVoiceLevel } from '../../lib/demo.js';
+import { demoTask, demoTurn, mockVoiceLevel } from '../../lib/demo.js';
 import { createCancellation } from '../../lib/http.js';
 import { runTurn } from '../../lib/agent.js';
 import { loadSettings, read, write } from '../../lib/state.js';
 import { transcriptOf } from '../../lib/voice.js';
 import { taskClient } from '../../tools/index.js';
+
+function completionMessage(item) {
+    return {
+        role: 'assistant',
+        completion: true,
+        title: 'SUBAGENT - ' + item.goal,
+        citation: item.source_message?.replace(/\s+/g, ' ').trim() || '',
+        content: item.output || 'Task ' + item.status + '.',
+    };
+}
+
+function restoreMessage(message) {
+    if (!message.completion) {
+        return message;
+    }
+    if (message.title) {
+        const citation = /^In reply to “([\s\S]*)”$/.exec(message.citation || '');
+        return citation ? { ...message, citation: citation[1] } : message;
+    }
+    const legacy = /^Task (completed|failed|cancelled) · ([^\n]*)(?:\n([\s\S]*))?$/.exec(message.content);
+    if (!legacy) {
+        return { ...message, title: 'Subagent' };
+    }
+    const [, status, goal, body = ''] = legacy;
+    const citation = /^In reply to “([\s\S]*?)”(?:\n|$)/.exec(body);
+    return completionMessage({
+        status, goal, source_message: citation?.[1], output: citation ? body.slice(citation[0].length) : body,
+    });
+}
 
 export default {
     data: {
@@ -24,7 +53,7 @@ export default {
         this.demoTasks = new Map();
         this.settings = this.demo ? {} : loadSettings();
         const saved = this.demo ? {} : read('conversation', null) || { chat: read('chat', []) };
-        this.chat = saved.chat || [];
+        this.chat = (saved.chat || []).map(restoreMessage);
         this.completionIds = new Set(saved.completionIds || []);
         this.setData({ history: [...this.chat] });
     },
@@ -85,11 +114,7 @@ export default {
             }
             acknowledged.push(item.id);
             if (!ids.has(item.id)) {
-                const heading = 'Task ' + item.status + ' · ' + item.goal;
-                chat.push({
-                    role: 'assistant', completion: true,
-                    content: item.output ? heading + '\n' + item.output : heading,
-                });
+                chat.push(completionMessage(item));
                 ids.add(item.id);
             }
         }
@@ -120,7 +145,7 @@ export default {
         try {
             const client = taskClient(this.settings, controller.signal);
             const [status] = await Promise.allSettled([
-                client.list(),
+                client.listActive(),
                 this.syncCompletions(client, controller),
             ]);
             if (status.status === 'rejected') {
@@ -131,7 +156,7 @@ export default {
                 throw new Error('Invalid task response.');
             }
             if (this.visible && !controller.aborted) {
-                const active = tasks.filter(task => ['queued', 'running'].includes(task.status));
+                const active = tasks;
                 this.setData({
                     badges: active.slice(0, 2).map(task => ({
                         id: task.id, label: task.goal.length > 16 ? task.goal.slice(0, 15) + '…' : task.goal,
@@ -198,16 +223,20 @@ export default {
                 this.demoReply = null;
                 this.demoTurns += 1;
                 let response = reply;
-                if (this.demoTurns % 2 === 0) {
+                if (this.demoTurns % 2 === 1) {
                     const id = 'demo_' + this.demoTurns;
-                    const label = demoTaskLabel(this.demoTurns);
+                    const { label, output } = demoTask(this.demoTurns);
                     const timer = setTimeout(() => {
                         this.demoTasks.delete(id);
                         this.updateDemoBadges();
-                    }, 30000);
+                        this.chat.push(completionMessage({
+                            status: 'completed', goal: label, source_message: input, output,
+                        }));
+                        this.setData({ history: [...this.chat] });
+                    }, 12000);
                     this.demoTasks.set(id, { label, timer });
                     this.updateDemoBadges();
-                    response += ' I started a task for ' + label.toLowerCase() + '.';
+                    response = 'I started a task for ' + label.toLowerCase() + '.';
                 }
                 this.chat.push({ role: 'assistant', content: response });
                 this.setData({ history: [...this.chat], chatStatus: '' });
@@ -327,7 +356,8 @@ export default {
             this.saveConversation(chat);
             this.setData({ history: [...chat], chatStatus: 'Thinking…' });
             const messages = chat.filter(message => !message.completion);
-            const reply = await runTurn(messages, settings, taskClient(settings, controller.signal), controller);
+            const client = taskClient(settings, controller.signal, content);
+            const reply = await runTurn(messages, settings, client, controller);
             if (!controller.aborted) {
                 const updated = [...this.chat, { role: 'assistant', content: reply }].slice(-80);
                 this.saveConversation(updated);
@@ -351,7 +381,11 @@ export default {
 <page>
     <view class="history">
         <view ink:for="{{history}}" class="message">
-            <text class="speaker">{{item.role == 'user' ? 'YOU' : 'AGENT'}}</text>
+            <text class="speaker">{{item.title || (item.role == 'user' ? 'YOU' : 'AGENT')}}</text>
+            <view ink:if="{{item.citation}}" class="citation_row">
+                <text>Replying:&#160;</text>
+                <text class="citation">{{item.citation}}</text>
+            </view>
             <text>{{item.content}}</text>
         </view>
         <view ink:if="{{recording || cancellingDraft}}"
@@ -399,6 +433,21 @@ export default {
 
 .speaker {
     font-weight: 600;
+}
+
+.citation_row {
+    display: flex;
+    flex-direction: row;
+    color: #269937;
+}
+
+.citation {
+    flex: 1;
+    min-width: 0;
+    font-style: italic;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 .badges {

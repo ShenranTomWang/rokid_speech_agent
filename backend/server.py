@@ -8,7 +8,7 @@ import urllib.request
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from notifications import configured_sender, deliver
 from tools import TOOLS
@@ -42,19 +42,28 @@ class Tasks:
                     task_id TEXT PRIMARY KEY REFERENCES tasks(id)
                 )
             """)
+            columns = {row["name"] for row in self.db.execute("PRAGMA table_info(tasks)")}
+            if "source_task_id" not in columns:
+                self.db.execute("ALTER TABLE tasks ADD COLUMN source_task_id TEXT REFERENCES tasks(id)")
+            if "source_message" not in columns:
+                self.db.execute("ALTER TABLE tasks ADD COLUMN source_message TEXT NOT NULL DEFAULT ''")
             self.db.execute("UPDATE tasks SET status='queued' WHERE status='running'")
         for task in self.list():
             if task["status"] == "queued":
                 self.pool.submit(self.run, task["id"], task["revision"])
 
-    def list(self):
+    def list(self, active_only=False):
+        query = "SELECT * FROM tasks"
+        if active_only:
+            query += " WHERE status IN (?, ?)"
         with self.lock:
-            return [dict(row) for row in self.db.execute("SELECT * FROM tasks ORDER BY rowid DESC")]
+            rows = self.db.execute(query + " ORDER BY rowid DESC", ACTIVE if active_only else ())
+            return [dict(row) for row in rows]
 
     def pending_completions(self):
         with self.lock:
             rows = self.db.execute("""
-                SELECT t.id, t.goal, t.status, t.output
+                SELECT t.id, t.goal, t.status, t.output, t.source_message
                 FROM tasks AS t
                 WHERE t.status IN ('completed', 'failed', 'cancelled')
                     AND NOT EXISTS (SELECT 1 FROM completion_receipts AS r WHERE r.task_id=t.id)
@@ -76,10 +85,18 @@ class Tasks:
                 raise KeyError("Unknown task")
             return dict(row)
 
-    def create(self, goal):
+    def create(self, goal, source_task_id=None, source_message=""):
         task_id = str(uuid.uuid4())
         with self.lock, self.db:
-            self.db.execute("INSERT INTO tasks(id, goal, status) VALUES (?, ?, 'queued')", (task_id, goal))
+            if source_task_id is not None and self.get(source_task_id)["status"] != "completed":
+                raise ValueError("Only completed tasks can be reused")
+            self.db.execute(
+                """
+                INSERT INTO tasks(id, goal, status, source_task_id, source_message)
+                VALUES (?, ?, 'queued', ?, ?)
+                """,
+                (task_id, goal, source_task_id, source_message),
+            )
         self.pool.submit(self.run, task_id, 0)
         return self.get(task_id)
 
@@ -117,7 +134,13 @@ class Tasks:
             return record["revision"] == revision and record["status"] == "running"
 
         try:
-            output = self.complete(task, current)
+            prior_tasks = []
+            source_id = task["source_task_id"]
+            while source_id is not None:
+                source = self.get(source_id)
+                prior_tasks.append(source)
+                source_id = source["source_task_id"]
+            output = self.complete({**task, "prior_tasks": prior_tasks[::-1]}, current)
             status = "completed"
         except Exception as error:
             status = "failed"
@@ -153,9 +176,12 @@ class Tasks:
 def complete(task, current):
     messages = [
         {"role": "system", "content": "Complete the delegated task. Follow the latest steering instructions."},
-        {"role": "user", "content": task["goal"]},
     ]
-    messages.extend({"role": "user", "content": item} for item in json.loads(task["guidance"]))
+    for session in [*task.get("prior_tasks", []), task]:
+        messages.append({"role": "user", "content": session["goal"]})
+        messages.extend({"role": "user", "content": item} for item in json.loads(session["guidance"]))
+        if session["status"] == "completed":
+            messages.append({"role": "assistant", "content": session["output"]})
     for _ in range(12):
         if not current():
             return ""
@@ -218,9 +244,10 @@ def serve():
                 self.headers.get("Authorization", "").encode(), f"Bearer {token}".encode()
             ):
                 return 401, {"error": "Unauthorized"}
-            path = urlsplit(self.path).path.strip("/").split("/")
+            route = urlsplit(self.path)
+            path = route.path.strip("/").split("/")
             if self.command == "GET" and path == ["tasks"]:
-                return 200, tasks.list()
+                return 200, tasks.list(active_only=parse_qs(route.query).get("status") == ["active"])
             if self.command == "GET" and path == ["task-completions"]:
                 return 200, tasks.pending_completions()
             if self.command != "POST" or (
@@ -242,7 +269,14 @@ def serve():
                 tasks.acknowledge_completions(ids)
                 return 200, {"ok": True}
             if path == ["tasks"]:
-                return 201, tasks.create(required_text(body, "goal"))
+                return 201, tasks.create(
+                    required_text(body, "goal"), source_message=invoking_message(body)
+                )
+            if len(path) == 3 and path[2] == "reuse":
+                return 201, tasks.create(
+                    required_text(body, "instruction"), source_task_id=path[1],
+                    source_message=invoking_message(body),
+                )
             if len(path) == 3 and path[2] in ("steer", "cancel"):
                 instruction = required_text(body, "instruction") if path[2] == "steer" else ""
                 return 200, tasks.control(path[1], path[2], instruction)
@@ -262,6 +296,13 @@ def serve():
     bind = os.getenv("AGENT_BIND", "127.0.0.1")
     port = int(os.getenv("AGENT_PORT", "8787"))
     ThreadingHTTPServer((bind, port), Handler).serve_forever()
+
+
+def invoking_message(body):
+    value = body.get("source_message", "")
+    if not isinstance(value, str):
+        raise ValueError("source_message must be a string")
+    return value
 
 
 def required_text(body, key):

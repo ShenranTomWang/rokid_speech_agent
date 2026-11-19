@@ -1,15 +1,17 @@
 import './delegate.js';
-import './list_tasks.js';
+import './list_active_tasks.js';
+import './list_all_tasks.js';
+import './reuse_task.js';
 import './steer_task.js';
 import './cancel.js';
 import './web_search.js';
 import { request } from '../lib/http.js';
 import { tools } from './registry.js';
 
-export function taskClient(settings, signal) {
+export function taskClient(settings, signal, sourceMessage) {
     const send = (path, body) => request(settings.taskUrl, path, settings.taskToken, body, signal);
     return {
-        list: () => send('/tasks'),
+        listActive: () => send('/tasks?status=active'),
         completions: () => send('/task-completions'),
         acknowledge: ids => send('/task-completions/ack', { ids }),
         definitions: Array.from(tools.values(), tool => ({
@@ -31,7 +33,7 @@ export function taskClient(settings, signal) {
                 throw new Error('Unknown tool.');
             }
             const args = JSON.parse(rawArgs);
-            return tool.execute(args, { settings, signal, send });
+            return tool.execute(args, { settings, signal, send, sourceMessage });
         },
     };
 }
