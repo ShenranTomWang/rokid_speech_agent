@@ -37,12 +37,12 @@ Run with Python 3.9 or newer:
 
 ```sh
 export AGENT_TOKEN="$(openssl rand -hex 32)"
-export BACKEND_MODEL=gpt-4o
-export BACKEND_OPENAI_URL=https://api.openai.com/v1
-read -rs 'BACKEND_OPENAI_KEY?Backend OpenAI API key: '
-export BACKEND_OPENAI_KEY
 python3 backend/server.py
 ```
+
+Install the Codex CLI on the server and authenticate its service account with `codex login`. Each worker invokes `codex exec` and saves the final reply in SQLite. Set `BACKEND_MODEL` to override the default model, `BACKEND_CODEX_BIN` to select a CLI executable, or `BACKEND_CODEX_TIMEOUT` to change the 600-second execution limit.
+
+To use an API key, set `BACKEND_OPENAI_KEY` in the server environment. Set `BACKEND_OPENAI_URL` to override the default OpenAI API base URL. A custom endpoint must support the OpenAI Responses API. The existing Python tool registry is available to Codex through a local MCP server.
 
 Expose the task server via an HTTPS reverse proxy. Configure a private build in `aiui/config.js` with the task server's HTTPS URL and `AGENT_TOKEN`, plus the frontend model information:
 
@@ -57,7 +57,7 @@ export default {
 };
 ```
 
-Earlier values saved on the same AIUI installation still work, and explicitly configured fields override them. Treat packages built with keys as private and keep credentials out of version control. Use a scoped token and keep the provider key on the proxy for a shared deployment. Chat history is stored in AIUI local storage. Both model hosts need Chat Completions with function calling. Browser preview requests also require the configured endpoints to allow the preview origin when they are cross-origin.
+Earlier values saved on the same AIUI installation still work, and explicitly configured fields override them. Treat packages built with keys as private and keep credentials out of version control. Use a scoped token and keep the provider key on the proxy for a shared deployment. Chat history is stored in AIUI local storage. The frontend model host needs Chat Completions with function calling. Browser preview requests also require the configured endpoints to allow the preview origin when they are cross-origin.
 
 The server is single-tenant. Set `TASK_DB` to the persistent database location as needed.
 

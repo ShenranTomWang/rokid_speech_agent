@@ -4,14 +4,13 @@ import json
 import os
 import sqlite3
 import threading
-import urllib.request
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 from notifications import configured_sender, deliver
-from tools import TOOLS
+from codex_runner import complete
 
 ACTIVE = ("queued", "running")
 
@@ -173,58 +172,10 @@ class Tasks:
             self.db.execute("DELETE FROM notification_outbox WHERE id=?", (task_id,))
 
 
-def complete(task, current):
-    messages = [
-        {"role": "system", "content": "Complete the delegated task. Follow the latest steering instructions."},
-    ]
-    for session in [*task.get("prior_tasks", []), task]:
-        messages.append({"role": "user", "content": session["goal"]})
-        messages.extend({"role": "user", "content": item} for item in json.loads(session["guidance"]))
-        if session["status"] == "completed":
-            messages.append({"role": "assistant", "content": session["output"]})
-    for _ in range(12):
-        if not current():
-            return ""
-        body = {
-            "model": os.environ["BACKEND_MODEL"],
-            "messages": messages,
-            "tools": [{"type": "function", "function": schema} for schema, _ in TOOLS.values()],
-        }
-        base = os.environ.get("BACKEND_OPENAI_URL", "https://api.openai.com/v1").rstrip("/")
-        key = os.environ.get("BACKEND_OPENAI_KEY", "")
-        headers = {"Content-Type": "application/json"}
-        if key:
-            headers["Authorization"] = f"Bearer {key}"
-        request = urllib.request.Request(
-            base + "/chat/completions", json.dumps(body).encode(), headers
-        )
-        with urllib.request.urlopen(request, timeout=90) as response:
-            message = json.load(response)["choices"][0]["message"]
-        calls = message.get("tool_calls") or []
-        if not calls:
-            if not message.get("content"):
-                raise ValueError("Empty model result")
-            return message["content"]
-        messages.append({"role": "assistant", "content": message.get("content"), "tool_calls": calls})
-        for call in calls:
-            if not current():
-                return ""
-            function = call["function"]
-            try:
-                result = TOOLS[function["name"]][1](**json.loads(function["arguments"]))
-            except Exception as error:
-                result = {"error": type(error).__name__}
-            messages.append({
-                "role": "tool", "tool_call_id": call["id"], "content": json.dumps(result),
-            })
-    raise RuntimeError("Tool iteration limit reached")
-
-
 def serve():
     token = os.environ["AGENT_TOKEN"]
     if not token:
         raise ValueError("AGENT_TOKEN must be nonempty")
-    os.environ["BACKEND_MODEL"]
     sender = configured_sender()
     tasks = Tasks(os.getenv("TASK_DB", "tasks.sqlite"), complete, notify=sender is not None)
     if sender is not None:
