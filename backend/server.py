@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 from notifications import configured_sender, deliver
+from codex_options import task_options
 from codex_runner import complete
 
 ACTIVE = ("queued", "running")
@@ -46,6 +47,9 @@ class Tasks:
                 self.db.execute("ALTER TABLE tasks ADD COLUMN source_task_id TEXT REFERENCES tasks(id)")
             if "source_message" not in columns:
                 self.db.execute("ALTER TABLE tasks ADD COLUMN source_message TEXT NOT NULL DEFAULT ''")
+            for name in ("model", "permission"):
+                if name not in columns:
+                    self.db.execute(f"ALTER TABLE tasks ADD COLUMN {name} TEXT")
             self.db.execute("UPDATE tasks SET status='queued' WHERE status='running'")
         for task in self.list():
             if task["status"] == "queued":
@@ -84,22 +88,24 @@ class Tasks:
                 raise KeyError("Unknown task")
             return dict(row)
 
-    def create(self, goal, source_task_id=None, source_message=""):
+    def create(self, goal, source_task_id=None, source_message="", options=None):
         task_id = str(uuid.uuid4())
         with self.lock, self.db:
-            if source_task_id is not None and self.get(source_task_id)["status"] != "completed":
+            source = self.get(source_task_id) if source_task_id is not None else None
+            if source is not None and source["status"] != "completed":
                 raise ValueError("Only completed tasks can be reused")
+            model, permission = task_options(options or {}, source)
             self.db.execute(
                 """
-                INSERT INTO tasks(id, goal, status, source_task_id, source_message)
-                VALUES (?, ?, 'queued', ?, ?)
+                INSERT INTO tasks(id, goal, status, source_task_id, source_message, model, permission)
+                VALUES (?, ?, 'queued', ?, ?, ?, ?)
                 """,
-                (task_id, goal, source_task_id, source_message),
+                (task_id, goal, source_task_id, source_message, model, permission),
             )
         self.pool.submit(self.run, task_id, 0)
         return self.get(task_id)
 
-    def control(self, task_id, action, instruction=""):
+    def control(self, task_id, action, instruction="", options=None):
         with self.lock:
             task = self.get(task_id)
             if task["status"] not in ACTIVE:
@@ -109,10 +115,13 @@ class Tasks:
             if action == "steer":
                 guidance.append(instruction)
             status = "queued" if action == "steer" else "cancelled"
+            model, permission = task_options(options or {}, task) if action == "steer" else (
+                task["model"], task["permission"],
+            )
             with self.db:
                 self.db.execute(
-                    "UPDATE tasks SET status=?, revision=?, guidance=? WHERE id=?",
-                    (status, revision, json.dumps(guidance), task_id),
+                    "UPDATE tasks SET status=?, revision=?, guidance=?, model=?, permission=? WHERE id=?",
+                    (status, revision, json.dumps(guidance), model, permission, task_id),
                 )
             if action == "steer":
                 self.pool.submit(self.run, task_id, revision)
@@ -221,16 +230,16 @@ def serve():
                 return 200, {"ok": True}
             if path == ["tasks"]:
                 return 201, tasks.create(
-                    required_text(body, "goal"), source_message=invoking_message(body)
+                    required_text(body, "goal"), source_message=invoking_message(body), options=body,
                 )
             if len(path) == 3 and path[2] == "reuse":
                 return 201, tasks.create(
                     required_text(body, "instruction"), source_task_id=path[1],
-                    source_message=invoking_message(body),
+                    source_message=invoking_message(body), options=body,
                 )
             if len(path) == 3 and path[2] in ("steer", "cancel"):
                 instruction = required_text(body, "instruction") if path[2] == "steer" else ""
-                return 200, tasks.control(path[1], path[2], instruction)
+                return 200, tasks.control(path[1], path[2], instruction, options=body)
             return 404, {"error": "Unknown route"}
 
         def do_GET(self):

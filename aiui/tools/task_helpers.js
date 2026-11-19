@@ -11,3 +11,12 @@ export function requiredText(value) {
     }
     return value.trim();
 }
+
+export const codexOptions = {
+    model: { type: 'string', description: 'Optional Codex model ID, such as gpt-6.2-sol.' },
+    permission: {
+        type: 'string',
+        enum: ['approve_for_me', 'read_only', 'workspace_write'],
+        description: 'Optional Codex permission mode. Approve for me uses automatic review.',
+    },
+};

@@ -1,10 +1,11 @@
-import { requiredText } from './task_helpers.js';
+import { codexOptions, requiredText } from './task_helpers.js';
 import { register } from './registry.js';
 
 register({
     name: 'delegate',
     description: 'Start a backend task for work that requires multiple steps or time.',
+    optional: codexOptions,
     fields: ['goal'],
-}, function delegate({ goal }, { send, sourceMessage }) {
-    return send('/tasks', { goal: requiredText(goal), source_message: sourceMessage });
+}, function delegate({ goal, model, permission }, { send, sourceMessage }) {
+    return send('/tasks', { goal: requiredText(goal), source_message: sourceMessage, model, permission });
 });

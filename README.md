@@ -40,9 +40,11 @@ export AGENT_TOKEN="$(openssl rand -hex 32)"
 python3 backend/server.py
 ```
 
-Install the Codex CLI on the server and authenticate its service account with `codex login`. Each worker invokes `codex exec` and saves the final reply in SQLite. Set `BACKEND_MODEL` to override the default model, `BACKEND_CODEX_BIN` to select a CLI executable, or `BACKEND_CODEX_TIMEOUT` to change the 600-second execution limit.
+Install the Codex CLI on the server and authenticate its service account with `codex login`. By default each worker invokes `codex exec --approve-for-me --model gpt-6.2-sol` in a temporary workspace and saves the final reply in SQLite. Set `BACKEND_MODEL` to override the deployment’s default model, `BACKEND_CODEX_BIN` to select a CLI executable, or `BACKEND_CODEX_TIMEOUT` to change the 600-second execution limit.
 
-To use an API key, set `BACKEND_OPENAI_KEY` in the server environment. Set `BACKEND_OPENAI_URL` to override the default OpenAI API base URL. A custom endpoint must support the OpenAI Responses API. The existing Python tool registry is available to Codex through a local MCP server.
+To use an API key, set `BACKEND_OPENAI_KEY` in the server environment. Set `BACKEND_OPENAI_URL` to override the default OpenAI API base URL. A custom endpoint must support the OpenAI Responses API. Delegated tasks use Codex’s built-in tools. Use Codex CLI 0.166.0 or later for GPT-6.2 Sol.
+
+The user can request a Codex model ID and permission mode when delegating, reusing, or steering a task. The tools accept optional `model` and `permission` fields. `approve_for_me` uses automatic review. `read_only` and `workspace_write` run within their respective sandboxes without interactive approval. Reuse and steering inherit the existing task’s settings unless explicitly overridden.
 
 Expose the task server via an HTTPS reverse proxy. Configure a private build in `aiui/config.js` with the task server's HTTPS URL and `AGENT_TOKEN`, plus the frontend model information:
 
@@ -83,7 +85,6 @@ Live chat history survives page reopen in the AIUI installation. The frontend se
 ## Customize tools
 
 - Frontend tools live in `aiui/tools/`. Add one JavaScript file per tool, call `register({ name, description, fields }, handler)`, and import the module from `aiui/tools/index.js`. A handler receives decoded arguments and a context containing settings, the cancellation signal, and a task-server request function. Use the latter for delegation-related tools.
-- Backend tools live in `backend/tools/`. Add one Python file per tool, decorate the callable with `@register(name, description, parameters)`, and import the module from `backend/tools/__init__.py`. The optional parameters argument is a JSON Schema object.
 - `list_active_tasks` lists queued and running tasks. `list_all_tasks` includes historical tasks and final replies. `reuse_task` queues a follow-up with a new ID, using the completed task’s goal, steering instructions, and final reply as context. Earlier records remain available.
 - Steering requeues the same task ID with revised guidance. Cancellation suppresses stale results. In-flight provider requests may finish. Interrupted jobs rerun from their stored goal and guidance after a restart.
 

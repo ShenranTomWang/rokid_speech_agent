@@ -4,9 +4,10 @@ import os
 from pathlib import Path
 import signal
 import subprocess
-import sys
 import tempfile
 import time
+
+from codex_options import PERMISSIONS, task_options
 
 
 def complete(task, current):
@@ -27,16 +28,12 @@ def complete(task, current):
         request = directory / "request.txt"
         request.write_text(prompt, encoding="utf-8")
         result = directory / "reply.txt"
-        tools = Path(__file__).with_name("codex_tools.py").resolve()
+        model, permission = task_options({}, task)
         command = [
             os.environ.get("BACKEND_CODEX_BIN", "codex"), "exec", "--ephemeral",
-            "--ignore-user-config", "--skip-git-repo-check", "--sandbox", "read-only",
-            "--output-last-message", str(result), "-c", 'approval_policy="never"',
-            "-c", 'shell_environment_policy.inherit="none"',
-            "-c", 'web_search="disabled"',
-            "-c", "mcp_servers.rokid_tools.command=" + json.dumps(sys.executable),
-            "-c", "mcp_servers.rokid_tools.args=" + json.dumps([str(tools)]),
-            "-c", "mcp_servers.rokid_tools.required=true",
+            "--ignore-user-config", "--skip-git-repo-check", "--model", model,
+            *PERMISSIONS[permission],
+            "--output-last-message", str(result), "-c", 'shell_environment_policy.inherit="none"',
         ]
         env = os.environ.copy()
         endpoint = env.get("BACKEND_OPENAI_URL")
@@ -51,8 +48,6 @@ def complete(task, current):
             ]
             if env.get("BACKEND_OPENAI_KEY"):
                 command += ["-c", 'model_providers.rokid_api.env_key="BACKEND_OPENAI_KEY"']
-        if model := env.get("BACKEND_MODEL"):
-            command += ["--model", model]
         timeout = int(env.get("BACKEND_CODEX_TIMEOUT", "600"))
         if not current():
             return ""

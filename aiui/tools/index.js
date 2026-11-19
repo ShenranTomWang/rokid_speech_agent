@@ -22,7 +22,10 @@ export function taskClient(settings, signal, sourceMessage) {
                 description: tool.description,
                 parameters: {
                     type: 'object',
-                    properties: Object.fromEntries(tool.fields.map(field => [field, { type: 'string' }])),
+                    properties: {
+                        ...Object.fromEntries(tool.fields.map(field => [field, { type: 'string' }])),
+                        ...tool.optional,
+                    },
                     required: tool.fields,
                     additionalProperties: false,
                 },

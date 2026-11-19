@@ -8,6 +8,8 @@ const instructions = {
         + 'Delegate lengthy or multi-step work and acknowledge the task without waiting for it. '
         + 'Use list_active_tasks for work in progress and list_all_tasks for past results. '
         + 'Use reuse_task when a follow-up should build on a completed task. Use steer_task or cancel for active work. '
+        + 'For delegate, reuse_task, or steer_task, pass model and permission only when the user requests them. '
+        + 'Map Approve for me to approve_for_me, read-only to read_only, and workspace write to workspace_write. '
         + 'Use web search for current facts and include the source URLs you relied on. '
         + 'Use history tools to recover exact archived details. Read result files when the preview is insufficient. '
         + 'Record durable user facts in facts.md. Read a file before editing it. '
