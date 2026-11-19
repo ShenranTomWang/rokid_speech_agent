@@ -5,6 +5,7 @@ import './reuse_task.js';
 import './steer_task.js';
 import './cancel.js';
 import './web_search.js';
+import './memory_tools.js';
 import { request } from '../lib/http.js';
 import { tools } from './registry.js';
 
@@ -27,13 +28,13 @@ export function taskClient(settings, signal, sourceMessage) {
                 },
             },
         })),
-        async execute(name, rawArgs) {
+        async execute(name, rawArgs, memory) {
             const tool = tools.get(name);
             if (!tool) {
                 throw new Error('Unknown tool.');
             }
             const args = JSON.parse(rawArgs);
-            return tool.execute(args, { settings, signal, send, sourceMessage });
+            return tool.execute(args, { settings, signal, send, sourceMessage, memory });
         },
     };
 }

@@ -71,6 +71,15 @@ Finished tasks stay in SQLite after delivery. Acknowledgment clears them from th
 
 Set `searchKey` in the private AIUI configuration to enable `web_search`. The glasses call Brave over HTTPS and receive up to five results with titles, URLs, and snippets. The frontend model uses those results to answer with source URLs. Browser preview is subject to Brave's CORS policy. Verify live search on glasses. Task delegation, status, steering, and cancellation use the task server.
 
+## Frontend context and memory
+
+Live chat history survives page reopen in the AIUI installation. The frontend sends recent messages and a rolling semantic summary under `[n history messages not shown]`. The default request budget is 48,000 serialized characters. Set `contextCharacters` in the private AIUI configuration to tune this estimate for the model's context size. Old messages remain available as exact text.
+
+- `search_history` searches the archived portion of chat. `peek_history` returns up to 100 messages immediately before the recent context. Each saves its full output as a local file and returns a short preview.
+- `read_file` returns a page of text and an optional continuation offset. Start at offset `"0"`.
+- `facts.md` is the persistent Markdown file for important facts. The agent creates it with `write_file` and updates it with `edit_file`. The model receives a bounded excerpt automatically. Editing requires a matching read result from the current turn, and the file must still match the read snapshot.
+- AIUI stores these files and chat history in its local storage. They are scoped to this installation and subject to its storage quota.
+
 ## Customize tools
 
 - Frontend tools live in `aiui/tools/`. Add one JavaScript file per tool, call `register({ name, description, fields }, handler)`, and import the module from `aiui/tools/index.js`. A handler receives decoded arguments and a context containing settings, the cancellation signal, and a task-server request function. Use the latter for delegation-related tools.

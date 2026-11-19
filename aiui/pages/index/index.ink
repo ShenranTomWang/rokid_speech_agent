@@ -122,7 +122,7 @@ export default {
             return;
         }
         if (ids.size !== this.completionIds.size) {
-            const updated = chat.slice(-80);
+            const updated = chat;
             this.saveConversation(updated, ids);
             this.setData({ history: [...updated] });
         }
@@ -351,15 +351,14 @@ export default {
         const timeout = setTimeout(() => controller.abort(), 90000);
         this.turn = controller;
         const settings = this.settings;
-        const chat = [...this.chat, { role: 'user', content }].slice(-80);
+        const chat = [...this.chat, { role: 'user', content }];
         try {
             this.saveConversation(chat);
             this.setData({ history: [...chat], chatStatus: 'Thinking…' });
-            const messages = chat.filter(message => !message.completion);
             const client = taskClient(settings, controller.signal, content);
-            const reply = await runTurn(messages, settings, client, controller);
+            const reply = await runTurn(chat, settings, client, controller);
             if (!controller.aborted) {
-                const updated = [...this.chat, { role: 'assistant', content: reply }].slice(-80);
+                const updated = [...this.chat, { role: 'assistant', content: reply }];
                 this.saveConversation(updated);
                 this.setData({ history: [...updated], chatStatus: '' });
             }
