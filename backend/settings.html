@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rokid Speech Agent Settings</title>
+<style>
+:root { color-scheme: dark; font: 16px system-ui, sans-serif; background: #121814; color: #eef5ef; }
+body { max-width: 46rem; margin: 3rem auto; padding: 0 1rem; }
+h1 { font-size: 2rem; }
+h2 { margin-top: 0; font-size: 1.25rem; }
+section { background: #1d2820; border: 1px solid #405347; border-radius: 12px; padding: 1.25rem; margin: 1rem 0; }
+label { display: block; margin: .7rem 0; }
+input, select, button { font: inherit; box-sizing: border-box; border: 1px solid #597063; border-radius: 6px; }
+input, select { display: block; width: 100%; padding: .55rem; margin-top: .3rem; }
+button { padding: .55rem .85rem; margin: .4rem .5rem .4rem 0; cursor: pointer; }
+button.primary { background: #a5ebad; color: #132519; }
+small, p { color: #b9cdbf; }
+#status { min-height: 1.5rem; }
+#qr { display: block; background: white; width: min(75vw, 20rem); image-rendering: pixelated; }
+[hidden] { display: none !important; }
+</style>
+<main>
+<h1>Rokid Speech Agent Settings</h1>
+<form id="unlock">
+<label>Admin token <input id="token" type="password" autocomplete="off" required></label>
+<button class="primary">Unlock settings</button>
+</form>
+<p id="status" role="status"></p>
+<div id="admin" hidden>
+<form id="settings">
+<section>
+<h2>Glasses chat model</h2>
+<p>Use an OpenAI-compatible Chat Completions endpoint, such as DeepSeek.</p>
+<label>Model ID <input name="frontend_model" required></label>
+<label>API base URL <input name="frontend_url" type="url" placeholder="https://api.deepseek.com" required></label>
+<label>API key <input name="frontend_key" type="password" autocomplete="off"></label>
+<label><input name="clear_frontend_key" type="checkbox" style="display:inline;width:auto"> Clear saved frontend key</label>
+</section>
+<section>
+<h2>Delegated tasks · Codex</h2>
+<p>Use a Codex-compatible Responses API endpoint or leave the URL and key blank to use Codex login.</p>
+<label>Model ID <input name="backend_model" required></label>
+<label>API base URL <input name="backend_url" type="url" placeholder="Default Codex endpoint"></label>
+<label>API key <input name="backend_key" type="password" autocomplete="off"></label>
+<label><input name="clear_backend_key" type="checkbox" style="display:inline;width:auto"> Clear saved backend key</label>
+<label>Default task permission
+<select name="backend_permission">
+<option value="approve_for_me">Approve for me</option>
+<option value="read_only">Read only</option>
+<option value="workspace_write">Workspace write</option>
+</select>
+</label>
+</section>
+<button class="primary">Save settings</button>
+<p id="save_status" role="status"></p>
+</form>
+<section>
+<h2>Pair glasses</h2>
+<p>The backend gets a public HTTPS address automatically. Generate a code, then select <strong>Pair settings</strong> on the glasses and aim the camera at the QR code.</p>
+<button id="generate" type="button">Generate pairing QR</button>
+<button id="revoke" type="button">Revoke glasses access</button>
+<img id="qr" alt="One-time pairing QR code" hidden>
+<p id="expiry" hidden>Single use. Expires in 5 minutes.</p>
+</section>
+</div>
+</main>
+<script>
+const byId = id => document.getElementById(id);
+const form = byId('settings');
+const status = byId('status');
+let token = '';
+let timer;
+async function request(path, body) {
+    const url = new URL(path, window.location.href);
+    const response = await fetch(url, {
+        method: body === undefined ? 'GET' : 'POST',
+        headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const data = await response.json();
+    if (!response.ok) {
+        throw new Error(data.error || 'Request failed.');
+    }
+    return data;
+}
+function fill(data) {
+    for (const [name, value] of Object.entries(data)) {
+        const field = form.elements.namedItem(name);
+        if (!field) continue;
+        field.value = typeof value === 'boolean' ? '' : value;
+        if (typeof value === 'boolean') field.placeholder = value ? 'Saved. Leave blank to keep.' : 'No key configured';
+    }
+    form.elements.clear_frontend_key.checked = false;
+    form.elements.clear_backend_key.checked = false;
+}
+function action(handler, feedback = status) {
+    return async event => {
+        event.preventDefault();
+        try {
+            await handler();
+        } catch (error) {
+            feedback.textContent = error.message;
+        }
+    };
+}
+byId('unlock').addEventListener('submit', action(async () => {
+    token = byId('token').value;
+    fill(await request('admin/settings'));
+    byId('token').value = '';
+    byId('unlock').hidden = true;
+    byId('admin').hidden = false;
+    status.textContent = '';
+}));
+form.addEventListener('submit', action(async () => {
+    const values = Object.fromEntries(new FormData(form));
+    for (const kind of ['frontend', 'backend']) {
+        const key = kind + '_key';
+        if (values['clear_' + key]) values[key] = '';
+        else if (!values[key].trim()) delete values[key];
+        delete values['clear_' + key];
+    }
+    fill(await request('admin/settings', values));
+    byId('save_status').textContent = 'Saved. New requests use these settings immediately.';
+}, byId('save_status')));
+function hideQr() {
+    byId('qr').hidden = true;
+    byId('qr').removeAttribute('src');
+    byId('expiry').hidden = true;
+    clearTimeout(timer);
+}
+byId('generate').addEventListener('click', action(async () => {
+    hideQr();
+    const result = await request('admin/pair', {});
+    byId('qr').src = result.qr;
+    byId('qr').hidden = false;
+    byId('expiry').hidden = false;
+    status.textContent = 'Pairing QR ready.';
+    timer = setTimeout(hideQr, result.expires_in * 1000);
+}));
+byId('revoke').addEventListener('click', action(async () => {
+    await request('admin/revoke', {});
+    hideQr();
+    status.textContent = 'Glasses access revoked.';
+}));
+</script>
+</html>

@@ -33,11 +33,13 @@ Set `demo: true` in `aiui/config.js` to preview the workflow with local simulate
 
 ## Task server and model configuration
 
-Run with Python 3.9 or newer:
+Install `uv` and `cloudflared` (on macOS, `brew install cloudflared`). Run these commands from the repository root. The backend requires Python 3.9 or newer.
 
 ```sh
 export AGENT_TOKEN="$(openssl rand -hex 32)"
-python3 backend/server.py
+printf '%s\n' "$AGENT_TOKEN"
+uv sync --project backend --locked
+uv run --project backend --locked python backend/server.py
 ```
 
 Install the Codex CLI on the server and authenticate its service account with `codex login`. By default each worker invokes `codex exec --approve-for-me --model gpt-6.2-sol` in a temporary workspace and saves the final reply in SQLite. Set `BACKEND_MODEL` to override the deployment’s default model, `BACKEND_CODEX_BIN` to select a CLI executable, or `BACKEND_CODEX_TIMEOUT` to change the 600-second execution limit.
@@ -46,18 +48,17 @@ To use an API key, set `BACKEND_OPENAI_KEY` in the server environment. Set `BACK
 
 The user can request a Codex model ID and permission mode when delegating, reusing, or steering a task. The tools accept optional `model` and `permission` fields. `approve_for_me` uses automatic review. `read_only` and `workspace_write` run within their respective sandboxes without interactive approval. Reuse and steering inherit the existing task’s settings unless explicitly overridden.
 
-Expose the task server via an HTTPS reverse proxy. Configure a private build in `aiui/config.js` with the task server's HTTPS URL and `AGENT_TOKEN`, plus the frontend model information:
+The backend starts a Cloudflare Quick Tunnel automatically and uses its public HTTPS address in the pairing QR. The settings UI stays on the local listener. Quick Tunnel addresses change when the backend restarts, so pair again after a restart.
 
-```js
-export default {
-    modelUrl: 'https://api.openai.com/v1',
-    model: 'gpt-4o-mini',
-    modelKey: '<model key or proxy token>',
-    taskUrl: 'https://tasks.example.com',
-    taskToken: '<AGENT_TOKEN>',
-    searchKey: '<optional Brave Search key>',
-};
-```
+1. Open `http://127.0.0.1:8787/` on the backend computer and unlock the settings UI with `AGENT_TOKEN`.
+2. Set the glasses chat model, API base URL and key, and the delegated Codex model, endpoint, key and permissions.
+3. Save the settings. Once the server prints `Glasses HTTPS tunnel:`, select **Generate pairing QR**. On the glasses, select **Pair settings** and scan the QR. If the tunnel is unavailable, check the server log and confirm `cloudflared` is on your `PATH`.
+
+For a deployment with an existing stable HTTPS reverse proxy, set `AGENT_PUBLIC_URL` at startup to skip the Quick Tunnel. Route device endpoints through that proxy and keep admin routes local.
+
+The one-time QR expires after five minutes. Pairing grants one logical glasses installation access to tasks and the frontend model proxy. Pairing another installation or revoking access invalidates the previous glasses token. Model keys stay server-side in the task database, so protect the database and backups as credentials. Save applies model, key, endpoint, and default-permission updates without a server restart. Glasses already paired to the same server use these changes without scanning again. Backend model and permission defaults apply to new tasks. Existing tasks keep their selections unless steered with an override.
+
+Private builds can still provide direct model and task settings in `aiui/config.js`. QR pairing takes precedence over those URLs and credentials.
 
 Earlier values saved on the same AIUI installation still work, and explicitly configured fields override them. Treat packages built with keys as private and keep credentials out of version control. Use a scoped token and keep the provider key on the proxy for a shared deployment. Chat history is stored in AIUI local storage. The frontend model host needs Chat Completions with function calling. Browser preview requests also require the configured endpoints to allow the preview origin when they are cross-origin.
 

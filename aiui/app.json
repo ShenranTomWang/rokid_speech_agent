@@ -1,4 +1,4 @@
 {
   "pages": ["pages/index/index"],
-  "permissions": ["RECORD_AUDIO", "INTERNET"]
+  "permissions": ["RECORD_AUDIO", "INTERNET", "CAMERA"]
 }

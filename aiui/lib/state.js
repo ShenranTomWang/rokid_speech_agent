@@ -21,5 +21,5 @@ export function write(key, value) {
 }
 
 export function loadSettings() {
-    return { ...defaults, ...read('settings', {}), ...config };
+    return { ...defaults, ...read('settings', {}), ...config, ...read('paired_settings', {}) };
 }

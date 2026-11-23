@@ -8,6 +8,7 @@
 import config from '../../config.js';
 import { demoTask, demoTurn, mockVoiceLevel } from '../../lib/demo.js';
 import { createCancellation } from '../../lib/http.js';
+import { scanSettings } from '../../lib/pairing.js';
 import { runTurn } from '../../lib/agent.js';
 import { loadSettings, read, write } from '../../lib/state.js';
 import { transcriptOf } from '../../lib/voice.js';
@@ -44,6 +45,7 @@ function restoreMessage(message) {
 
 export default {
     data: {
+        demoMode: false, pairing: false,
         history: [], badges: [], extraTasks: 0, chatStatus: '', recording: false, cancellingDraft: false, draft: '', dotWidth: 8, dotHeight: 8,
     },
 
@@ -55,7 +57,7 @@ export default {
         const saved = this.demo ? {} : read('conversation', null) || { chat: read('chat', []) };
         this.chat = (saved.chat || []).map(restoreMessage);
         this.completionIds = new Set(saved.completionIds || []);
-        this.setData({ history: [...this.chat] });
+        this.setData({ history: [...this.chat], demoMode: this.demo });
     },
 
     onShow() {
@@ -180,8 +182,29 @@ export default {
         }
     },
 
+    async pairSettings() {
+        if (this.demo || this.data.pairing || this.recognition || this.turn) {
+            return;
+        }
+        this.setData({ pairing: true, chatStatus: 'Aim at the settings QR code' });
+        try {
+            await scanSettings();
+            this.settings = loadSettings();
+            this.poll?.abort();
+            this.setData({ chatStatus: 'Settings synced' });
+            this.refreshTasks();
+        } catch (error) {
+            this.setData({ chatStatus: error.message || 'Could not scan settings QR.' });
+        } finally {
+            this.setData({ pairing: false });
+        }
+    },
+
     onKeyUp(event) {
-        if (event.code === 'Backspace' && this.data.recording) {
+        if (event.code === 'KeyP') {
+            event.preventDefault();
+            this.pairSettings();
+        } else if (event.code === 'Backspace' && this.data.recording) {
             event.preventDefault();
             this.cancelVoice(true);
         } else if (event.code === 'Enter') {
@@ -252,7 +275,7 @@ export default {
     },
 
     toggleVoice() {
-        if (this.turn || this.data.cancellingDraft) {
+        if (this.turn || this.data.pairing || this.data.cancellingDraft) {
             return;
         }
         if (this.recognition) {
@@ -378,6 +401,9 @@ export default {
 </script>
 
 <page>
+    <view ink:if="{{!demoMode}}" class="pair_settings" bindtap="pairSettings">
+        <text>Pair settings</text>
+    </view>
     <view class="history">
         <view ink:for="{{history}}" class="message">
             <text class="speaker">{{item.title || (item.role == 'user' ? 'YOU' : 'AGENT')}}</text>
@@ -447,6 +473,16 @@ export default {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+}
+
+.pair_settings {
+    position: fixed;
+    top: 8px;
+    left: 16px;
+    padding: 3px 5px;
+    color: #40ff5e;
+    background-color: #000000;
+    font-size: 13px;
 }
 
 .badges {

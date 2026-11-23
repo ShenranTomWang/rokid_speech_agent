@@ -2,6 +2,8 @@
 import hmac
 import json
 import os
+import signal
+from pathlib import Path
 import sqlite3
 import threading
 import uuid
@@ -12,18 +14,21 @@ from urllib.parse import parse_qs, urlsplit
 from notifications import configured_sender, deliver
 from codex_options import task_options
 from codex_runner import complete
+from public_tunnel import PublicTunnel
+from settings_app import Settings, endpoint
 
 ACTIVE = ("queued", "running")
 
 
 class Tasks:
-    def __init__(self, path, complete, notify=False):
+    def __init__(self, path, complete, notify=False, defaults=None):
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.lock = threading.RLock()
         self.pool = ThreadPoolExecutor(max_workers=4)
         self.complete = complete
         self.notify = notify
+        self.defaults = defaults or dict
         with self.db:
             self.db.execute("""
                 CREATE TABLE IF NOT EXISTS tasks (
@@ -50,6 +55,11 @@ class Tasks:
             for name in ("model", "permission"):
                 if name not in columns:
                     self.db.execute(f"ALTER TABLE tasks ADD COLUMN {name} TEXT")
+            model, permission = task_options({}, self.defaults())
+            self.db.execute(
+                "UPDATE tasks SET model=COALESCE(model, ?), permission=COALESCE(permission, ?)",
+                (model, permission),
+            )
             self.db.execute("UPDATE tasks SET status='queued' WHERE status='running'")
         for task in self.list():
             if task["status"] == "queued":
@@ -94,7 +104,7 @@ class Tasks:
             source = self.get(source_task_id) if source_task_id is not None else None
             if source is not None and source["status"] != "completed":
                 raise ValueError("Only completed tasks can be reused")
-            model, permission = task_options(options or {}, source)
+            model, permission = task_options(options or {}, {**self.defaults(), **(source or {})})
             self.db.execute(
                 """
                 INSERT INTO tasks(id, goal, status, source_task_id, source_message, model, permission)
@@ -115,7 +125,7 @@ class Tasks:
             if action == "steer":
                 guidance.append(instruction)
             status = "queued" if action == "steer" else "cancelled"
-            model, permission = task_options(options or {}, task) if action == "steer" else (
+            model, permission = task_options(options or {}, {**self.defaults(), **task}) if action == "steer" else (
                 task["model"], task["permission"],
             )
             with self.db:
@@ -186,26 +196,56 @@ def serve():
     if not token:
         raise ValueError("AGENT_TOKEN must be nonempty")
     sender = configured_sender()
-    tasks = Tasks(os.getenv("TASK_DB", "tasks.sqlite"), complete, notify=sender is not None)
+    db_path = os.getenv("TASK_DB", "tasks.sqlite")
+    settings = Settings(db_path)
+    tasks = Tasks(
+        db_path, lambda task, current: complete(task, current, settings.load()),
+        notify=sender is not None, defaults=settings.defaults,
+    )
+    page = Path(__file__).with_name("settings.html").read_bytes()
+    configured = os.getenv("AGENT_PUBLIC_URL")
+    public_url = endpoint(configured) if configured else ""
+    tunnel = None
     if sender is not None:
         threading.Thread(target=deliver, args=(tasks, sender), daemon=True).start()
 
     class Handler(BaseHTTPRequestHandler):
+        admin_enabled = True
         def reply(self, status, data):
             body = json.dumps(data).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(body)
 
         def dispatch(self):
-            if not hmac.compare_digest(
-                self.headers.get("Authorization", "").encode(), f"Bearer {token}".encode()
-            ):
-                return 401, {"error": "Unauthorized"}
             route = urlsplit(self.path)
             path = route.path.strip("/").split("/")
+            auth = self.headers.get("Authorization", "")
+            admin = hmac.compare_digest(auth.encode(), f"Bearer {token}".encode())
+            if path == ["pair"] and self.command == "POST":
+                return 200, settings.redeem(self.body().get("code"))
+            if path[0] == "admin":
+                if not self.admin_enabled:
+                    return 404, {"error": "Unknown route"}
+                if not admin:
+                    return 401, {"error": "Unauthorized"}
+                if path == ["admin", "settings"]:
+                    return 200, settings.save(self.body()) if self.command == "POST" else settings.public()
+                if self.command == "POST" and path == ["admin", "pair"]:
+                    address = public_url or (tunnel.url if tunnel is not None else "")
+                    if not address:
+                        return 503, {"error": "Public HTTPS tunnel is unavailable. Check the backend log and retry."}
+                    return 200, settings.pair_code(address)
+                if self.command == "POST" and path == ["admin", "revoke"]:
+                    return 200, settings.revoke()
+                return 404, {"error": "Unknown admin route"}
+            if not admin and not settings.accepts_device(auth):
+                return 401, {"error": "Unauthorized"}
+            if self.command == "POST" and path == ["frontend", "chat", "completions"]:
+                return settings.frontend(self.body(limit=2_000_000))
             if self.command == "GET" and path == ["tasks"]:
                 return 200, tasks.list(active_only=parse_qs(route.query).get("status") == ["active"])
             if self.command == "GET" and path == ["task-completions"]:
@@ -214,12 +254,7 @@ def serve():
                 path[0] != "tasks" and path != ["task-completions", "ack"]
             ):
                 return 404, {"error": "Unknown route"}
-            size = int(self.headers.get("Content-Length", 0))
-            if not 0 < size <= 65536:
-                raise ValueError("Invalid request size")
-            body = json.loads(self.rfile.read(size))
-            if not isinstance(body, dict):
-                raise ValueError("Expected an object")
+            body = self.body()
             if path == ["task-completions", "ack"]:
                 ids = body.get("ids")
                 if not isinstance(ids, list) or not 1 <= len(ids) <= 20:
@@ -242,7 +277,31 @@ def serve():
                 return 200, tasks.control(path[1], path[2], instruction, options=body)
             return 404, {"error": "Unknown route"}
 
+        def body(self, limit=65536):
+            size = int(self.headers.get("Content-Length", 0))
+            if not 0 < size <= limit:
+                raise ValueError("Invalid request size")
+            body = json.loads(self.rfile.read(size))
+            if not isinstance(body, dict):
+                raise ValueError("Expected an object")
+            return body
+
         def do_GET(self):
+            if self.admin_enabled and self.command == "GET" and urlsplit(self.path).path == "/":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(page)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Frame-Options", "DENY")
+                self.send_header("Referrer-Policy", "no-referrer")
+                self.send_header(
+                    "Content-Security-Policy",
+                    "default-src 'none'; connect-src 'self'; img-src data:; "
+                    "style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'",
+                )
+                self.end_headers()
+                self.wfile.write(page)
+                return
             try:
                 status, data = self.dispatch()
             except KeyError as error:
@@ -255,7 +314,23 @@ def serve():
 
     bind = os.getenv("AGENT_BIND", "127.0.0.1")
     port = int(os.getenv("AGENT_PORT", "8787"))
-    ThreadingHTTPServer((bind, port), Handler).serve_forever()
+    class GlassesHandler(Handler):
+        admin_enabled = False
+
+    with ThreadingHTTPServer((bind, port), Handler) as local:
+        print(f"Settings UI: http://{bind}:{local.server_port}/", flush=True)
+        if public_url:
+            local.serve_forever()
+            return
+        with ThreadingHTTPServer(("127.0.0.1", 0), GlassesHandler) as glasses:
+            listener = threading.Thread(target=glasses.serve_forever, daemon=True)
+            listener.start()
+            try:
+                with PublicTunnel(glasses.server_port) as tunnel:
+                    local.serve_forever()
+            finally:
+                glasses.shutdown()
+                listener.join()
 
 
 def invoking_message(body):
@@ -272,5 +347,13 @@ def required_text(body, key):
     return value.strip()
 
 
+def stop(signum, frame):
+    raise SystemExit(0)
+
+
 if __name__ == "__main__":
-    serve()
+    signal.signal(signal.SIGTERM, stop)
+    try:
+        serve()
+    except KeyboardInterrupt:
+        pass

@@ -10,7 +10,7 @@ import time
 from codex_options import PERMISSIONS, task_options
 
 
-def complete(task, current):
+def complete(task, current, settings=None):
     context = [
         {"goal": source["goal"], "guidance": json.loads(source["guidance"]), "reply": source["output"]}
         for source in task.get("prior_tasks", [])
@@ -36,6 +36,12 @@ def complete(task, current):
             "--output-last-message", str(result), "-c", 'shell_environment_policy.inherit="none"',
         ]
         env = os.environ.copy()
+        if settings is not None:
+            for name, field in (("BACKEND_OPENAI_URL", "backend_url"), ("BACKEND_OPENAI_KEY", "backend_key")):
+                if settings[field]:
+                    env[name] = settings[field]
+                else:
+                    env.pop(name, None)
         endpoint = env.get("BACKEND_OPENAI_URL")
         if env.get("BACKEND_OPENAI_KEY") or endpoint:
             command += [
