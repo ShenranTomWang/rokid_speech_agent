@@ -16,7 +16,7 @@ from urllib.parse import urlencode, urlsplit
 from codex_options import task_options
 
 FIELDS = (
-    "frontend_model", "frontend_url", "frontend_key", "backend_model",
+    "frontend_provider", "frontend_model", "frontend_url", "frontend_key", "backend_model",
     "backend_url", "backend_key", "backend_permission",
 )
 
@@ -47,6 +47,7 @@ class Settings:
             saved = dict(self.db.execute("SELECT name, value FROM app_settings"))
         model, permission = task_options({})
         defaults = {
+            "frontend_provider": os.getenv("FRONTEND_PROVIDER", "rokid"),
             "frontend_model": os.getenv("FRONTEND_MODEL", "gpt-4o-mini"),
             "frontend_url": os.getenv("FRONTEND_OPENAI_URL", "https://api.openai.com/v1"),
             "frontend_key": os.getenv("FRONTEND_OPENAI_KEY", ""),
@@ -73,9 +74,12 @@ class Settings:
                     raise ValueError("Invalid value for " + name)
                 values[name] = body[name].strip()
             task_options({"model": values["backend_model"], "permission": values["backend_permission"]})
-            if not values["frontend_model"]:
-                raise ValueError("Frontend model is required")
-            values["frontend_url"] = endpoint(values["frontend_url"])
+            if values["frontend_provider"] not in ("rokid", "custom"):
+                raise ValueError("Choose Rokid native or Custom endpoint")
+            if values["frontend_provider"] == "custom":
+                if not values["frontend_model"]:
+                    raise ValueError("Frontend model is required for a custom endpoint")
+                values["frontend_url"] = endpoint(values["frontend_url"])
             if values["backend_url"]:
                 values["backend_url"] = endpoint(values["backend_url"])
             self.db.executemany(

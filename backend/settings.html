@@ -30,11 +30,19 @@ small, p { color: #b9cdbf; }
 <form id="settings">
 <section>
 <h2>Glasses chat model</h2>
+<label>Provider
+<select name="frontend_provider">
+<option value="rokid">Rokid native (default)</option>
+<option value="custom">Custom endpoint</option>
+</select>
+</label>
+<div id="custom_frontend" hidden>
 <p>Use an OpenAI-compatible Chat Completions endpoint, such as DeepSeek.</p>
 <label>Model ID <input name="frontend_model" required></label>
 <label>API base URL <input name="frontend_url" type="url" placeholder="https://api.deepseek.com" required></label>
 <label>API key <input name="frontend_key" type="password" autocomplete="off"></label>
 <label><input name="clear_frontend_key" type="checkbox" style="display:inline;width:auto"> Clear saved frontend key</label>
+</div>
 </section>
 <section>
 <h2>Delegated tasks · Codex</h2>
@@ -83,6 +91,14 @@ async function request(path, body) {
     }
     return data;
 }
+function showProvider() {
+    const custom = form.elements.frontend_provider.value === 'custom';
+    byId('custom_frontend').hidden = !custom;
+    for (const input of byId('custom_frontend').querySelectorAll('input')) {
+        input.disabled = !custom;
+    }
+}
+form.elements.frontend_provider.addEventListener('change', showProvider);
 function fill(data) {
     for (const [name, value] of Object.entries(data)) {
         const field = form.elements.namedItem(name);
@@ -92,6 +108,7 @@ function fill(data) {
     }
     form.elements.clear_frontend_key.checked = false;
     form.elements.clear_backend_key.checked = false;
+    showProvider();
 }
 function action(handler, feedback = status) {
     return async event => {
@@ -116,7 +133,7 @@ form.addEventListener('submit', action(async () => {
     for (const kind of ['frontend', 'backend']) {
         const key = kind + '_key';
         if (values['clear_' + key]) values[key] = '';
-        else if (!values[key].trim()) delete values[key];
+        else if (!values[key]?.trim()) delete values[key];
         delete values['clear_' + key];
     }
     fill(await request('admin/settings', values));

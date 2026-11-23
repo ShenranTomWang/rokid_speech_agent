@@ -244,6 +244,8 @@ def serve():
                 return 404, {"error": "Unknown admin route"}
             if not admin and not settings.accepts_device(auth):
                 return 401, {"error": "Unauthorized"}
+            if self.command == "GET" and path == ["frontend", "settings"]:
+                return 200, {"provider": settings.load()["frontend_provider"]}
             if self.command == "POST" and path == ["frontend", "chat", "completions"]:
                 return settings.frontend(self.body(limit=2_000_000))
             if self.command == "GET" and path == ["tasks"]:

@@ -1,6 +1,6 @@
 # Rokid Speech Agent
 
-The AIUI frontend uses Rokid's host speech recognition, keeps a local chat history across page launches, and calls a configurable OpenAI-compatible chat model. It delegates longer work to a Python task server. Tasks run independently of the glasses page and are persisted in SQLite. The chat panel shows task badges while work is active.
+The AIUI frontend uses Rokid's host speech recognition, keeps a local chat history across page launches, and defaults to Rokid’s native AIUI model and supports a custom OpenAI-compatible chat endpoint. It delegates longer work to a Python task server. Tasks run independently of the glasses page and are persisted in SQLite. The chat panel shows task badges while work is active.
 
 ## Preview and run on glasses
 
@@ -51,16 +51,18 @@ The user can request a Codex model ID and permission mode when delegating, reusi
 The backend starts a Cloudflare Quick Tunnel automatically and uses its public HTTPS address in the pairing QR. The settings UI stays on the local listener. Quick Tunnel addresses change when the backend restarts, so pair again after a restart.
 
 1. Open `http://127.0.0.1:8787/` on the backend computer and unlock the settings UI with `AGENT_TOKEN`.
-2. Set the glasses chat model, API base URL and key, and the delegated Codex model, endpoint, key and permissions.
+2. Under **Glasses chat model**, keep **Rokid native** to use the AIUI runtime’s model without a separate provider key, or choose **Custom endpoint** and enter the model ID, Chat Completions base URL, and API key. Configure delegated Codex separately.
 3. Save the settings. Once the server prints `Glasses HTTPS tunnel:`, select **Generate pairing QR**. On the glasses, select **Pair settings** and scan the QR. If the tunnel is unavailable, check the server log and confirm `cloudflared` is on your `PATH`.
 
 For a deployment with an existing stable HTTPS reverse proxy, set `AGENT_PUBLIC_URL` at startup to skip the Quick Tunnel. Route device endpoints through that proxy and keep admin routes local.
 
 The one-time QR expires after five minutes. Pairing grants one logical glasses installation access to tasks and the frontend model proxy. Pairing another installation or revoking access invalidates the previous glasses token. Model keys stay server-side in the task database, so protect the database and backups as credentials. Save applies model, key, endpoint, and default-permission updates without a server restart. Glasses already paired to the same server use these changes without scanning again. Backend model and permission defaults apply to new tasks. Existing tasks keep their selections unless steered with an override.
 
-Private builds can still provide direct model and task settings in `aiui/config.js`. QR pairing takes precedence over those URLs and credentials.
+Paired glasses check the frontend provider at the start of each turn. In native mode, the app uses AIUI's `LanguageModel` for chat and history compaction. The app handles native tool-call events and supplies results as text in the next model request. In custom mode, it uses Chat Completions function calling through the backend. If the native model is unavailable on the target runtime, choose **Custom endpoint**.
 
-Earlier values saved on the same AIUI installation still work, and explicitly configured fields override them. Treat packages built with keys as private and keep credentials out of version control. Use a scoped token and keep the provider key on the proxy for a shared deployment. Chat history is stored in AIUI local storage. The frontend model host needs Chat Completions with function calling. Browser preview requests also require the configured endpoints to allow the preview origin when they are cross-origin.
+Private builds can opt into a direct endpoint with `modelProvider: 'custom'` and the usual model settings in `aiui/config.js`. QR pairing takes precedence.
+
+Earlier values saved on the same AIUI installation still work, and explicitly configured fields override them. Treat packages built with keys as private and keep credentials out of version control. Use a scoped token and keep the provider key on the proxy for a shared deployment. Chat history is stored in AIUI local storage. Custom frontend endpoints need Chat Completions with function calling. Browser preview requests also require the configured endpoints to allow the preview origin when they are cross-origin.
 
 The server is single-tenant. Set `TASK_DB` to the persistent database location as needed.
 

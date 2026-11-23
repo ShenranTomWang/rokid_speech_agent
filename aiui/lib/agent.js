@@ -1,6 +1,6 @@
 import { compact, contextLimit, splitHistory } from './context.js';
 import { createMemory, factsFile, fileContent } from './memory.js';
-import { request } from './http.js';
+import { completeModel, resolveModel } from './model.js';
 
 const instructions = {
     role: 'system',
@@ -17,6 +17,7 @@ const instructions = {
 };
 
 export async function runTurn(history, settings, tools, cancellation) {
+    settings = await resolveModel(settings, cancellation.signal);
     const limit = contextLimit(settings);
     const dialogue = history.map(message => ({
         role: message.role,
@@ -49,12 +50,8 @@ export async function runTurn(history, settings, tools, cancellation) {
         if (JSON.stringify({ messages, tools: tools.definitions }).length > limit) {
             throw new Error('Frontend context is full. Try a shorter request or raise the context limit.');
         }
-        const response = await request(
-            settings.modelUrl, '/chat/completions', settings.modelKey,
-            { model: settings.model, messages, tools: tools.definitions }, cancellation.signal
-        );
+        const message = await completeModel(settings, messages, cancellation.signal, tools.definitions);
         memory.exposeReads();
-        const message = response.choices?.[0]?.message;
         if (!message) {
             throw new Error('The model returned no message.');
         }

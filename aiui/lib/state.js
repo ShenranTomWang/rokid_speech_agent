@@ -3,6 +3,7 @@ import config from '../config.js';
 const prefix = 'rokid-speech-agent:';
 
 const defaults = {
+    modelProvider: 'rokid',
     modelUrl: 'https://api.openai.com/v1',
     model: 'gpt-4o-mini',
     modelKey: '',
@@ -21,5 +22,6 @@ export function write(key, value) {
 }
 
 export function loadSettings() {
-    return { ...defaults, ...read('settings', {}), ...config, ...read('paired_settings', {}) };
+    const paired = read('paired_settings', null);
+    return { ...defaults, ...read('settings', {}), ...config, ...paired, paired: Boolean(paired) };
 }
