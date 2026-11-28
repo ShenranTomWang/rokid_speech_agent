@@ -33,7 +33,7 @@ function nativeMessage(message) {
     };
 }
 
-async function nativeCompletion(messages, tools, signal, onProgress) {
+async function nativeCompletion(messages, tools, signal, onActivity) {
     if (typeof LanguageModel === 'undefined' || await LanguageModel.availability() !== 'available') {
         throw new Error('Rokid’s model is unavailable. Select Custom endpoint in the computer settings.');
     }
@@ -70,7 +70,7 @@ async function nativeCompletion(messages, tools, signal, onProgress) {
             });
         });
         const input = history.map(nativeMessage);
-        if (!onProgress || typeof session.promptStreaming !== 'function') {
+        if (!onActivity || typeof session.promptStreaming !== 'function') {
             return { content: await session.prompt(input), tool_calls: calls };
         }
         const stream = session.promptStreaming(input);
@@ -82,7 +82,7 @@ async function nativeCompletion(messages, tools, signal, onProgress) {
             }
             if (value) {
                 content += value;
-                onProgress(content);
+                onActivity();
             } else {
                 await new Promise(resolve => setTimeout(resolve, 30));
             }
@@ -94,13 +94,14 @@ async function nativeCompletion(messages, tools, signal, onProgress) {
     }
 }
 
-async function readCompletionStream(response, onProgress) {
+async function readCompletionStream(response, onActivity) {
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     const calls = new Map();
     let content = '';
     let buffer = '';
     let finished = false;
+    let receivedDone = false;
     try {
         while (true) {
             const { done, value } = await reader.read();
@@ -115,7 +116,7 @@ async function readCompletionStream(response, onProgress) {
                     continue;
                 }
                 if (data === '[DONE]') {
-                    finished = true;
+                    receivedDone = true;
                     break;
                 }
                 const chunk = JSON.parse(data);
@@ -135,13 +136,13 @@ async function readCompletionStream(response, onProgress) {
                     call.function.arguments += part.function?.arguments || '';
                     calls.set(part.index, call);
                 }
-                onProgress(content);
+                onActivity();
             }
-            if (done || finished) {
+            if (done || receivedDone) {
                 break;
             }
         }
-        if (!finished) {
+        if (!finished && !receivedDone) {
             throw new Error('The model stream closed before the reply finished.');
         }
         const tool_calls = Array.from(calls.keys()).sort((a, b) => a - b).map(index => calls.get(index));
@@ -157,21 +158,21 @@ async function readCompletionStream(response, onProgress) {
     }
 }
 
-export async function completeModel(settings, messages, signal, tools, onProgress) {
+export async function completeModel(settings, messages, signal, tools, onActivity) {
     if (settings.modelProvider !== 'custom') {
-        return nativeCompletion(messages, tools, signal, onProgress);
+        return nativeCompletion(messages, tools, signal, onActivity);
     }
     const payload = {
-        model: settings.model, messages, ...(tools ? { tools } : {}), ...(onProgress ? { stream: true } : {}),
+        model: settings.model, messages, ...(tools ? { tools } : {}), ...(onActivity ? { stream: true } : {}),
     };
     const proxied = settings.paired || settings.devPreview;
-    const stream = onProgress && (proxied ? 'proxy' : 'fetch');
+    const stream = onActivity && (proxied ? 'proxy' : 'fetch');
     const response = await request(
         settings.modelUrl, '/chat/completions', settings.modelKey, payload, signal, settings.devPreview, stream,
     );
-    if (onProgress && response.headers.get('content-type')?.includes('text/event-stream')) {
-        return readCompletionStream(response, onProgress);
+    if (onActivity && response.headers.get('content-type')?.includes('text/event-stream')) {
+        return readCompletionStream(response, onActivity);
     }
-    const data = onProgress ? await response.json() : response;
+    const data = onActivity ? await response.json() : response;
     return data.choices?.[0]?.message;
 }

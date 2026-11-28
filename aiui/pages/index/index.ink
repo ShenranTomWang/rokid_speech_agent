@@ -278,20 +278,8 @@ export default {
     },
 
     showHistory(patch = {}, direction = 0) {
-        const chat = this.streamedReply
-            ? [...this.chat, { role: 'assistant', content: this.streamedReply, streaming: true }]
-            : this.chat;
-        let selected = patch.selected ?? this.data.selected;
-        const previousSelection = this.data.history[selected - (this.historyStart ?? 0)];
-        if (patch.selected === undefined && previousSelection?.streaming) {
-            const replyStillExists = this.streamedReply || chat.length > previousSelection.index;
-            selected = replyStillExists ? chat.length - 1 : -1;
-        }
-        const thread = selected < 0 && this.data.selected < 0 && this.data.history.some(message => message.streaming)
-            ? this.querySelector?.('.thread')
-            : null;
-        const readingAboveComposer = thread && !this.pendingReveal
-            && thread.scrollHeight - thread.clientHeight - thread.scrollTop > 8;
+        const chat = this.chat;
+        const selected = patch.selected ?? this.data.selected;
         let start = this.historyStart ?? 0;
         if (selected < 0) {
             start = Math.max(0, chat.length - historyWindow);
@@ -310,13 +298,13 @@ export default {
         this.historyStart = start;
         const history = chat.slice(start, end).map((message, offset) => ({
             ...message,
-            streaming: message.streaming === true,
+            fadeIn: message === this.finalReply,
             displayTitle: messageTitle(message),
             displayContent: this.wrapMessage(message.content),
             index: start + offset,
         }));
         this.setData({ ...patch, selected, history });
-        if (!readingAboveComposer && (positionChanged || selected < 0)) {
+        if (positionChanged || selected < 0) {
             const reveal = () => {
                 if (this.pendingReveal === reveal) {
                     this.pendingReveal = null;
@@ -422,7 +410,7 @@ export default {
             return;
         }
         const index = Number(event.currentTarget?.dataset?.index ?? event.target?.dataset?.index);
-        if (Number.isInteger(index) && (this.chat[index] || (index === this.chat.length && this.streamedReply))) {
+        if (Number.isInteger(index) && this.chat[index]) {
             this.showHistory({ selected: index });
         }
     },
@@ -485,7 +473,7 @@ export default {
         if (!this.data.needsPairing && !this.data.recording && !this.recognition
             && (event.code === 'ArrowUp' || event.code === 'ArrowDown')) {
             event.preventDefault();
-            const messageCount = this.chat.length + Number(Boolean(this.streamedReply));
+            const messageCount = this.chat.length;
             if (!messageCount || (this.pendingReveal && this.data.selected >= 0)) {
                 return;
             }
@@ -649,8 +637,8 @@ export default {
             controller.abort();
         };
         let timeout = setTimeout(abortIdle, 90000);
-        let lastRender = 0;
         this.turn = controller;
+        this.finalReply = null;
         const settings = this.settings;
         const chat = [...this.chat, { role: 'user', content, replyTo }];
         try {
@@ -668,25 +656,16 @@ export default {
             }
             this.saveConversation(chat);
             this.showHistory({ replyTo: null, chatStatus: 'Thinking…' });
-            const reply = await runTurn(chat, settings, client, controller, text => {
+            const reply = await runTurn(chat, settings, client, controller, () => {
                 if (controller.aborted) {
                     return;
                 }
                 clearTimeout(timeout);
                 timeout = setTimeout(abortIdle, 90000);
-                if (text === this.streamedReply) {
-                    return;
-                }
-                this.streamedReply = text;
-                const now = Date.now();
-                if (!text || now - lastRender >= 80) {
-                    lastRender = now;
-                    this.showHistory({ chatStatus: text ? '' : 'Thinking…' });
-                }
             });
             if (!controller.aborted) {
-                this.streamedReply = '';
-                const updated = [...this.chat, { role: 'assistant', content: reply }];
+                this.finalReply = { role: 'assistant', content: reply };
+                const updated = [...this.chat, this.finalReply];
                 this.saveConversation(updated);
                 this.showHistory({ chatStatus: '' });
             }
@@ -703,14 +682,6 @@ export default {
         } finally {
             clearTimeout(timeout);
             if (this.turn === controller) {
-                if (this.streamedReply) {
-                    const partial = {
-                        role: 'assistant', title: 'AGENT · Interrupted', content: this.streamedReply, interrupted: true,
-                    };
-                    this.streamedReply = '';
-                    this.saveConversation([...this.chat, partial]);
-                    this.showHistory();
-                }
                 this.turn = null;
                 this.refreshTasks();
             }
@@ -734,7 +705,7 @@ export default {
                 <text>Replying:&#160;</text>
                 <text class="citation">{{item.replyTo.content}}</text>
             </view>
-            <text class="message_text {{item.streaming ? 'streaming_text' : ''}}">{{item.displayContent}}</text>
+            <text class="message_text {{item.fadeIn ? 'final_reply_fade_in' : ''}}">{{item.displayContent}}</text>
         </view>
         <view class="message {{selected == -1 ? 'composer_fade_in' : 'composer_hidden'}}"
             bindtap="tapComposer">
@@ -826,7 +797,7 @@ export default {
     display: none;
 }
 
-.streaming_text, .composer_fade_in {
+.final_reply_fade_in, .composer_fade_in {
     animation: fade_in 220ms ease-out both;
 }
 
