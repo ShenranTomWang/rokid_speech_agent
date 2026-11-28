@@ -311,6 +311,8 @@ def serve(dev=None):
                     return 200, settings.revoke()
                 return 404, {"error": "Unknown admin route"}
             if not admin and not settings.accepts_device(auth):
+                if settings.device_revoked(auth):
+                    return 401, {"error": "Pairing revoked", "code": "pairing_revoked"}
                 return 401, {"error": "Unauthorized"}
             if self.command == "GET" and path == ["frontend", "settings"]:
                 return 200, {"provider": settings.load()["frontend_provider"]}

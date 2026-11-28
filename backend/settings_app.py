@@ -48,6 +48,7 @@ class Settings:
         self.pending = None
         with self.db:
             self.db.execute("CREATE TABLE IF NOT EXISTS app_settings (name TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            self.db.execute("CREATE TABLE IF NOT EXISTS revoked_devices (digest TEXT PRIMARY KEY)")
 
     def load(self):
         with self.lock:
@@ -103,7 +104,7 @@ class Settings:
             )
             changed = values != previous
             if changed:
-                self.db.execute("DELETE FROM app_settings WHERE name='device_digest'")
+                self.revoke_device()
                 self.pending = None
             return {**self.public(), "pairing_required": changed}
 
@@ -155,6 +156,7 @@ class Settings:
             ):
                 raise ValueError("Pairing code is invalid, expired or already used")
             token = secrets.token_urlsafe(32)
+            self.revoke_device()
             self.db.execute(
                 "INSERT OR REPLACE INTO app_settings(name, value) VALUES ('device_digest', ?)", (digest(token),)
             )
@@ -168,9 +170,24 @@ class Settings:
             row = self.db.execute("SELECT value FROM app_settings WHERE name='device_digest'").fetchone()
         return row is not None and hmac.compare_digest(row[0], digest(authorization[7:]))
 
+    def device_revoked(self, authorization):
+        if not authorization.startswith("Bearer ") or len(authorization) != 50:
+            return False
+        with self.lock:
+            return self.db.execute(
+                "SELECT 1 FROM revoked_devices WHERE digest=?", (digest(authorization[7:]),),
+            ).fetchone() is not None
+
+    def revoke_device(self):
+        self.db.execute("""
+            INSERT OR IGNORE INTO revoked_devices(digest)
+            SELECT value FROM app_settings WHERE name='device_digest'
+        """)
+        self.db.execute("DELETE FROM app_settings WHERE name='device_digest'")
+
     def revoke(self):
         with self.lock, self.db:
-            self.db.execute("DELETE FROM app_settings WHERE name='device_digest'")
+            self.revoke_device()
             self.pending = None
         return {"ok": True}
 

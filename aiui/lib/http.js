@@ -109,9 +109,12 @@ export async function request(base, path, token, body, signal, dev = false, stre
     if (!response.ok) {
         const error = new Error('Request failed (HTTP ' + response.status + ').');
         error.status = response.status;
-        if (localPreview) {
+        if (localPreview || response.status === 401) {
             const details = await response.json().catch(() => null);
-            if (typeof details?.error === 'string') {
+            if (details?.code === 'pairing_revoked') {
+                error.pairingRevoked = true;
+            }
+            if (localPreview && typeof details?.error === 'string') {
                 error.message = details.error;
             }
         }

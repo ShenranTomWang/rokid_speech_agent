@@ -9,7 +9,7 @@ import { createCancellation } from '../../lib/http.js';
 import { scanSettings } from '../../lib/pairing.js';
 import { runTurn } from '../../lib/agent.js';
 import { loadSettings, read, write } from '../../lib/state.js';
-import { transcriptOf } from '../../lib/voice.js';
+import { wrapText } from '../../lib/wrap_text.js';
 import { taskClient } from '../../tools/index.js';
 
 function completionMessage(item) {
@@ -73,6 +73,19 @@ export default {
         this.refreshTasks();
         if (this.settings.devPreview) {
             this.readPreviewInput();
+        }
+    },
+
+    onReady() {
+        try {
+            const context = typeof wx !== 'undefined' && wx.createCanvasContext?.('message_measure');
+            if (context) {
+                context.font = '16px sans-serif';
+                this.measureText = text => context.measureText(text).width;
+                this.showHistory();
+            }
+        } catch {
+            // Some hosts do not provide a 2D canvas context.
         }
     },
 
@@ -159,7 +172,9 @@ export default {
                 client.listActive(),
                 this.syncCompletions(client, controller),
             ]);
-            if ([status, completion].some(result => result.status === 'rejected' && result.reason?.status === 401)) {
+            const revoked = [status, completion].some(result => result.status === 'rejected'
+                && this.pairingInvalid(result.reason));
+            if (revoked) {
                 if (this.visible && !controller.aborted) {
                     this.handleUnauthorized();
                 }
@@ -220,6 +235,10 @@ export default {
         }
     },
 
+    pairingInvalid(error) {
+        return this.settings.devPreview ? error?.status === 401 : error?.pairingRevoked === true;
+    },
+
     handleUnauthorized() {
         if (this.settings.devPreview) {
             this.poll?.abort();
@@ -259,10 +278,20 @@ export default {
     },
 
     showHistory(patch = {}, direction = 0) {
-        const selected = patch.selected ?? this.data.selected;
         const chat = this.streamedReply
             ? [...this.chat, { role: 'assistant', content: this.streamedReply, streaming: true }]
             : this.chat;
+        let selected = patch.selected ?? this.data.selected;
+        const previousSelection = this.data.history[selected - (this.historyStart ?? 0)];
+        if (patch.selected === undefined && previousSelection?.streaming) {
+            const replyStillExists = this.streamedReply || chat.length > previousSelection.index;
+            selected = replyStillExists ? chat.length - 1 : -1;
+        }
+        const thread = selected < 0 && this.data.selected < 0 && this.data.history.some(message => message.streaming)
+            ? this.querySelector?.('.thread')
+            : null;
+        const readingAboveComposer = thread && !this.pendingReveal
+            && thread.scrollHeight - thread.clientHeight - thread.scrollTop > 8;
         let start = this.historyStart ?? 0;
         if (selected < 0) {
             start = Math.max(0, chat.length - historyWindow);
@@ -280,10 +309,14 @@ export default {
         const positionChanged = start !== this.historyStart || selected !== this.data.selected;
         this.historyStart = start;
         const history = chat.slice(start, end).map((message, offset) => ({
-            ...message, streaming: message.streaming === true, displayTitle: messageTitle(message), index: start + offset,
+            ...message,
+            streaming: message.streaming === true,
+            displayTitle: messageTitle(message),
+            displayContent: this.wrapMessage(message.content),
+            index: start + offset,
         }));
-        this.setData({ ...patch, history });
-        if (positionChanged || selected < 0) {
+        this.setData({ ...patch, selected, history });
+        if (!readingAboveComposer && (positionChanged || selected < 0)) {
             const reveal = () => {
                 if (this.pendingReveal === reveal) {
                     this.pendingReveal = null;
@@ -305,6 +338,14 @@ export default {
                 setTimeout(reveal, 50);
             }
         }
+    },
+
+    wrapMessage(text, extraPadding = 0) {
+        const width = Math.max(1, (window.innerWidth || 480) - 52 - extraPadding);
+        const measure = this.measureText || (line => Array.from(line).reduce(
+            (size, character) => size + (/^[\x20-\x7e]$/.test(character) ? 10 : 16), 0,
+        ));
+        return wrapText(text, width, measure);
     },
 
     threadLayout() {
@@ -377,11 +418,11 @@ export default {
     },
 
     selectMessage(event) {
-        if (this.data.recording || this.turn || this.data.needsPairing) {
+        if (this.data.recording || this.recognition || this.data.needsPairing) {
             return;
         }
         const index = Number(event.currentTarget?.dataset?.index ?? event.target?.dataset?.index);
-        if (Number.isInteger(index) && this.chat[index]) {
+        if (Number.isInteger(index) && (this.chat[index] || (index === this.chat.length && this.streamedReply))) {
             this.showHistory({ selected: index });
         }
     },
@@ -444,17 +485,18 @@ export default {
         if (!this.data.needsPairing && !this.data.recording && !this.recognition
             && (event.code === 'ArrowUp' || event.code === 'ArrowDown')) {
             event.preventDefault();
-            if (!this.chat.length || this.turn || this.pendingReveal) {
+            const messageCount = this.chat.length + Number(Boolean(this.streamedReply));
+            if (!messageCount || (this.pendingReveal && this.data.selected >= 0)) {
                 return;
             }
             const direction = event.code === 'ArrowUp' ? -1 : 1;
             if (this.scrollSelectedMessage(direction)) {
                 return;
             }
-            const selected = this.data.selected < 0 ? this.chat.length : this.data.selected;
-            const next = Math.max(0, Math.min(this.chat.length, selected + direction));
+            const selected = this.data.selected < 0 ? messageCount : this.data.selected;
+            const next = Math.max(0, Math.min(messageCount, selected + direction));
             if (next !== selected) {
-                this.showHistory({ selected: next === this.chat.length ? -1 : next }, direction);
+                this.showHistory({ selected: next === messageCount ? -1 : next }, direction);
             }
             return;
         }
@@ -502,8 +544,9 @@ export default {
         }
 
         const recognition = new SpeechRecognition();
-        recognition.continuous = true;
-        recognition.interimResults = true;
+        recognition.lang = '';
+        recognition.interimResults = false;
+        recognition.maxAlternatives = 1;
         this.recognition = recognition;
         this.finalTranscript = '';
         this.setData({ recording: true, draft: '', chatStatus: '' });
@@ -520,8 +563,8 @@ export default {
         };
         recognition.onresult = event => {
             if (this.recognition === recognition) {
-                this.finalTranscript = transcriptOf(event.results, true);
-                this.setData({ draft: transcriptOf(event.results) });
+                this.finalTranscript = event.results?.[event.resultIndex]?.[0]?.transcript?.trim() || '';
+                this.setData({ draft: this.wrapMessage(this.finalTranscript, 22) });
             }
         };
         recognition.onend = () => {
@@ -537,7 +580,9 @@ export default {
         recognition.onerror = event => {
             if (this.recognition === recognition) {
                 this.cancelVoice();
-                this.setData({ chatStatus: event.message || 'Speech recognition failed.' });
+                const message = event.message || 'Speech recognition failed.';
+                console.error('ASR error', event.error, message);
+                this.setData({ chatStatus: message });
             }
         };
         try {
@@ -647,7 +692,7 @@ export default {
             }
         } catch (error) {
             if (this.turn === controller && !this.data.needsPairing) {
-                if (error.status === 401 && (settings.paired || settings.devPreview)) {
+                if (this.pairingInvalid(error)) {
                     this.handleUnauthorized();
                 } else {
                     const chatStatus = timedOut ? 'The model stopped responding.'
@@ -675,6 +720,7 @@ export default {
 </script>
 
 <page>
+    <canvas id="message_measure" class="message_measure" width="1" height="1"></canvas>
     <view ink:if="{{needsPairing}}" class="pair_settings" bindtap="pairSettings">
         <text>Pairing required</text>
         <text>{{chatStatus || 'Generate a QR in the backend settings, then press Enter to scan.'}}</text>
@@ -688,9 +734,10 @@ export default {
                 <text>Replying:&#160;</text>
                 <text class="citation">{{item.replyTo.content}}</text>
             </view>
-            <text class="{{item.streaming ? 'streaming_text' : ''}}">{{item.content}}</text>
+            <text class="message_text {{item.streaming ? 'streaming_text' : ''}}">{{item.displayContent}}</text>
         </view>
-        <view ink:if="{{selected == -1}}" class="message selected" bindtap="tapComposer">
+        <view class="message {{selected == -1 ? 'composer_fade_in' : 'composer_hidden'}}"
+            bindtap="tapComposer">
             <view class="{{cancellingDraft ? 'draft_cancelling' : ''}}">
                 <text class="speaker {{recording || cancellingDraft ? '' : 'composer_placeholder'}}">YOU</text>
                 <view ink:if="{{replyTo &amp;&amp; (recording || cancellingDraft)}}" class="citation_row">
@@ -760,15 +807,30 @@ export default {
     border-left: 2px solid #40ff5e;
 }
 
+.message_text, .draft_text {
+    white-space: pre-line;
+}
+
+.message_measure {
+    position: fixed;
+    width: 1px;
+    height: 1px;
+    opacity: 0;
+}
+
 .composer_placeholder {
     opacity: 0.48;
 }
 
-.streaming_text {
-    animation: stream_fade_in 220ms ease-out both;
+.composer_hidden {
+    display: none;
 }
 
-@keyframes stream_fade_in {
+.streaming_text, .composer_fade_in {
+    animation: fade_in 220ms ease-out both;
+}
+
+@keyframes fade_in {
     from { opacity: 0.2; }
     to { opacity: 1; }
 }

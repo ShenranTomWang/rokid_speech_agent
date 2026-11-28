@@ -12,7 +12,7 @@ export async function resolveModel(settings, signal) {
             return { ...settings, modelProvider: result.provider };
         }
     } catch (error) {
-        if (signal?.aborted) {
+        if (signal?.aborted || error.pairingRevoked) {
             throw error;
         }
     }

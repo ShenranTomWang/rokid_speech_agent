@@ -62,7 +62,7 @@ Use this option if the glasses themselves expose Android **Wireless debugging â†
 
 ## Glasses controls
 
-Press **Enter** to start live speech recognition and again to finish. The draft user message shows interim text when supported by the host. Press **Backspace** while recording to discard the draft. The green dot uses speech activity events because the host recognition API does not report audio amplitude. **Up** and **Down** move the cursor between messages and the new-message composer. Press **Enter** on a selected message to record a reply to it. Active tasks appear as badges at the top right.
+Press **Enter** to start speech recognition. The host chooses the language and sends a final transcript when recognition ends. Press **Enter** again to stop listening and request the final transcript. Press **Backspace** while recording to discard the draft. The green dot uses speech activity events because the host recognition API does not report audio amplitude. **Up** and **Down** move the cursor between messages and the new-message composer. Press **Enter** on a selected message to record a reply to it. Active tasks appear as badges at the top right.
 
 ## Laptop development frontend
 
@@ -101,7 +101,7 @@ The backend starts a Cloudflare Quick Tunnel automatically and uses its public H
 
 For a deployment with an existing stable HTTPS reverse proxy, set `AGENT_PUBLIC_URL` at startup to skip the Quick Tunnel. Route device endpoints through that proxy and keep admin routes local.
 
-The one-time QR expires after five minutes. Pairing grants one logical glasses installation access to tasks and the frontend model proxy. Pairing another installation or revoking access invalidates the previous glasses token. Model keys stay server-side in the task database, so protect the database and backups as credentials. Saving changed settings revokes the glasses token and invalidates any outstanding QR. The glasses return to the pairing screen on the next authenticated request. Generate and scan a fresh QR to resume. Saving identical settings keeps the current pairing. Backend model and permission defaults apply to new tasks. Existing tasks keep their selections unless steered with an override.
+The one-time QR expires after five minutes. Once redeemed, the glasses save their pairing in local storage and reuse it after closing and reopening the frontend. Temporary network failures leave the pairing saved. Pairing grants one logical glasses installation access to tasks and the frontend model proxy. Pairing another installation, explicitly revoking access, or saving changed settings revokes the previous glasses token. When the backend confirms revocation, the glasses return to the pairing screen. Generate and scan a fresh QR to resume. Saving identical settings keeps the current pairing. Model keys stay server-side in the task database, so protect the database and backups as credentials. Backend model and permission defaults apply to new tasks. Existing tasks keep their selections unless steered with an override.
 
 Paired glasses check the frontend provider at the start of each turn. In native mode, the app uses AIUI's `LanguageModel` for chat and history compaction. The app handles native tool-call events and supplies results as text in the next model request. In custom mode, it uses Chat Completions function calling through the backend. If the native model is unavailable on the target runtime, choose **Custom endpoint**.
 
