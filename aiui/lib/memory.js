@@ -17,21 +17,28 @@ function format(messages) {
     return messages.map(item => item.role + ': ' + item.content).join('\n\n');
 }
 
+function readPage(file, text, offset) {
+    const start = Number(offset);
+    if (typeof offset !== 'string' || !/^\d+$/.test(offset) || !Number.isSafeInteger(start) || start > text.length) {
+        throw new Error('Provide a valid character offset, starting at 0.');
+    }
+    const content = text.slice(start, start + 1800);
+    const end = start + content.length;
+    return { file, content, next_offset: end < text.length ? String(end) : null };
+}
+
 export function createMemory(older) {
     // Only tool results from this model turn are retained in its context.
-    const reads = new Map();
+    const reads = [];
     const pendingReads = [];
 
     function exposeReads() {
-        for (const { name, snapshot, content } of pendingReads.splice(0)) {
-            const entries = reads.get(name) || [];
-            entries.push({ snapshot, content });
-            reads.set(name, entries);
+        for (const entry of pendingReads.splice(0)) {
+            reads.push(entry);
         }
     }
 
-    function saveResult(prefix, messages) {
-        const text = format(messages);
+    function saveResult(prefix, text) {
         const base = prefix + '_' + Date.now();
         let name = base + '.txt';
         let suffix = 0;
@@ -40,8 +47,13 @@ export function createMemory(older) {
             name = base + '_' + suffix + '.txt';
         }
         write(key(name), text);
+        return name;
+    }
+
+    function saveHistory(prefix, messages) {
+        const text = format(messages);
         return {
-            file: name,
+            file: saveResult(prefix, text),
             matches: messages.length,
             preview: text.split('\n').slice(0, 4).join('\n').slice(0, 480),
         };
@@ -49,43 +61,38 @@ export function createMemory(older) {
 
     return {
         exposeReads,
+        saveOverflow(text) {
+            return { file: saveResult('tool', text), preview: text.slice(0, 480), truncated: true };
+        },
         search(query) {
             const keyword = query.trim().toLowerCase();
             if (!keyword) {
                 throw new Error('Provide a keyword or phrase.');
             }
-            return saveResult('search', older.filter(item => item.content.toLowerCase().includes(keyword)));
+            return saveHistory('search', older.filter(item => item.content.toLowerCase().includes(keyword)));
         },
         peek() {
-            return saveResult('peek', older.slice(-100));
+            return saveHistory('peek', older.slice(-100));
         },
         read(name, offset) {
+            if (typeof name !== 'string' || !/^(search|peek|tool)_\d+(_\d+)?\.txt$/.test(name)) {
+                throw new Error('Provide a file returned by a tool. Use read_memory for facts.md.');
+            }
             const text = fileContent(name);
             if (text === null) {
                 throw new Error('File not found: ' + name);
             }
-            const start = Number(offset);
-            if (!/^\d+$/.test(offset) || !Number.isSafeInteger(start) || start > text.length) {
-                throw new Error('Provide a valid character offset, starting at 0.');
-            }
-            const content = text.slice(start, start + 1800);
-            pendingReads.push({ name, snapshot: text, content });
-            const end = start + content.length;
-            return { file: name, content, next_offset: end < text.length ? String(end) : null };
+            return readPage(name, text, offset);
         },
-        write(name, content) {
-            if (fileContent(name) !== null) {
-                throw new Error('File already exists. Read the file before using edit_file.');
-            }
-            if (typeof content !== 'string') {
-                throw new Error('Provide text content.');
-            }
-            write(key(name), content);
-            return { file: name, saved: true };
+        readFacts(offset) {
+            const snapshot = fileContent(factsFile) ?? '';
+            const page = readPage(factsFile, snapshot, offset);
+            pendingReads.push({ snapshot, content: page.content });
+            return page;
         },
-        edit(name, oldText, newText) {
-            const text = fileContent(name);
-            const matchingRead = reads.get(name)?.some(entry => entry.snapshot === text
+        editFacts(oldText, newText) {
+            const text = fileContent(factsFile) ?? '';
+            const matchingRead = reads.some(entry => entry.snapshot === text
                 && typeof oldText === 'string' && (oldText ? entry.content.includes(oldText) : text === ''));
             if (!matchingRead) {
                 throw new Error('Read the current file in this context window, including the text to replace, before editing.');
@@ -97,9 +104,9 @@ export function createMemory(older) {
             if (start !== text.lastIndexOf(oldText)) {
                 throw new Error('The edit text matches more than once. Include more surrounding text.');
             }
-            write(key(name), text.slice(0, start) + newText + text.slice(start + oldText.length));
-            reads.delete(name);
-            return { file: name, saved: true };
+            write(key(factsFile), text.slice(0, start) + newText + text.slice(start + oldText.length));
+            reads.length = 0;
+            return { file: factsFile, saved: true };
         },
     };
 }

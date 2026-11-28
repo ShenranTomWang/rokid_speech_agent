@@ -126,8 +126,8 @@ Set `searchKey` in the private AIUI configuration to enable `web_search`. The gl
 Live chat history survives page reopen in the AIUI installation. The frontend sends recent messages and a rolling semantic summary under `[n history messages not shown]`. The default request budget is 48,000 serialized characters. Set `contextCharacters` in the private AIUI configuration to tune this estimate for the model's context size. Old messages remain available as exact text.
 
 - `search_history` searches the archived portion of chat. `peek_history` returns up to 100 messages immediately before the recent context. Each saves its full output as a local file and returns a short preview.
-- `read_file` returns a page of text and an optional continuation offset. Start at offset `"0"`.
-- `facts.md` is the persistent Markdown file for important facts. The agent creates it with `write_file` and updates it with `edit_file`. The model receives a bounded excerpt automatically. Editing requires a matching read result from the current turn, and the file must still match the read snapshot.
+- `read_file` reads saved history results and tool outputs that exceeded the inline size limit. Start at offset `"0"` and follow `next_offset` to continue.
+- `facts.md` is the persistent Markdown file for important facts. The agent uses `read_memory` and `edit_memory` to read and update it. The model receives a bounded excerpt automatically. Editing requires a matching read result from the current turn, and the file must still match the read snapshot. For empty memory, read it first and then pass an empty `old_text`.
 - AIUI stores these files and chat history in its local storage. They are scoped to this installation and subject to its storage quota.
 
 ## Customize tools

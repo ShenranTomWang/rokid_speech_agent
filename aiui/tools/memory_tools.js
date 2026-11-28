@@ -14,18 +14,19 @@ register({
 
 register({
     name: 'read_file',
-    description: 'Read a local file up to 1800 characters. Pass offset "0" first, then use next_offset.',
+    description: 'Read a saved tool result file up to 1800 characters. Pass offset "0" first, then use next_offset.',
     fields: ['file', 'offset'],
 }, ({ file, offset }, { memory }) => memory.read(file, offset));
 
 register({
-    name: 'write_file',
-    description: 'Create a local text or Markdown file. Use facts.md for important durable facts.',
-    fields: ['file', 'content'],
-}, ({ file, content }, { memory }) => memory.write(file, content));
+    name: 'read_memory',
+    description: 'Read durable memory (facts.md). Start with offset "0", then use next_offset if present.',
+    fields: ['offset'],
+}, ({ offset }, { memory }) => memory.readFacts(offset));
 
 register({
-    name: 'edit_file',
-    description: 'Replace one exact passage in a file. First read that passage in the current model context.',
-    fields: ['file', 'old_text', 'new_text'],
-}, ({ file, old_text, new_text }, { memory }) => memory.edit(file, old_text, new_text));
+    name: 'edit_memory',
+    description: 'Replace one exact passage in facts.md after reading it with read_memory in this turn. '
+        + 'Use empty old_text only to initialize empty memory.',
+    fields: ['old_text', 'new_text'],
+}, ({ old_text, new_text }, { memory }) => memory.editFacts(old_text, new_text));
