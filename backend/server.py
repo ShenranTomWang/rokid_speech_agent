@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from notifications import configured_sender, deliver
 from codex_options import task_options
-from codex_runner import CodexRunError, InputRequest, complete
+from codex_runner import CodexRunError, InputRequest, complete, subscription_models
 from public_tunnel import PublicTunnel
 from settings_app import ModelStream, Settings, endpoint
 
@@ -297,6 +297,11 @@ def serve(dev=None):
                     return 401, {"error": "Unauthorized"}
                 if path == ["admin", "settings"]:
                     return 200, settings.save(self.body()) if self.command == "POST" else settings.public()
+                if self.command == "GET" and path == ["admin", "models"]:
+                    try:
+                        return 200, subscription_models()
+                    except OSError:
+                        return 503, {"error": "Could not start the Codex CLI on the backend host."}
                 if self.command == "POST" and path == ["admin", "pair"]:
                     address = public_url or (tunnel.url if tunnel is not None else "")
                     if not address:

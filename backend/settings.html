@@ -46,11 +46,22 @@ small, p { color: #b9cdbf; }
 </section>
 <section>
 <h2>Delegated tasks · Codex</h2>
-<p>Use a Codex-compatible Responses API endpoint or leave the URL and key blank to use Codex login.</p>
-<label>Model ID <input name="backend_model" required></label>
-<label>API base URL <input name="backend_url" type="url" placeholder="Default Codex endpoint"></label>
+<label>Provider
+<select name="backend_provider">
+<option value="chatgpt">ChatGPT sign-in</option>
+<option value="custom">Custom Responses API endpoint</option>
+</select>
+</label>
+<div id="chatgpt_backend">
+<label>Model <select name="backend_model"><option value="auto">Codex default</option></select></label>
+<p id="models_status" role="status">Run <code>codex login</code> on the backend host to use your ChatGPT plan.</p>
+</div>
+<div id="custom_backend" hidden>
+<label>Model ID <input name="backend_custom_model" required></label>
+<label>API base URL <input name="backend_url" type="url" placeholder="https://api.openai.com/v1"></label>
 <label>API key <input name="backend_key" type="password" autocomplete="off"></label>
 <label><input name="clear_backend_key" type="checkbox" style="display:inline;width:auto"> Clear saved backend key</label>
+</div>
 <label>Default task permission
 <select name="backend_permission">
 <option value="approve_for_me">Approve for me</option>
@@ -97,14 +108,50 @@ function showProvider() {
     for (const input of byId('custom_frontend').querySelectorAll('input')) {
         input.disabled = !custom;
     }
+    const customBackend = form.elements.backend_provider.value === 'custom';
+    byId('chatgpt_backend').hidden = customBackend;
+    form.elements.backend_model.disabled = customBackend;
+    byId('custom_backend').hidden = !customBackend;
+    for (const input of byId('custom_backend').querySelectorAll('input')) {
+        input.disabled = !customBackend;
+    }
 }
 form.elements.frontend_provider.addEventListener('change', showProvider);
+form.elements.backend_provider.addEventListener('change', showProvider);
+function selectBackendModel(value) {
+    const field = form.elements.backend_model;
+    if (!Array.from(field.options).some(option => option.value === value)) {
+        field.add(new Option(value, value));
+    }
+    field.value = value;
+}
+async function loadModels() {
+    try {
+        const models = await request('admin/models');
+        const field = form.elements.backend_model;
+        const selected = field.value;
+        field.replaceChildren(new Option('Codex default', 'auto'));
+        for (const model of models) {
+            field.add(new Option(model.name, model.id));
+        }
+        selectBackendModel(selected);
+        byId('models_status').textContent = models.length ? '' : 'No models returned. Check Codex sign-in.';
+    } catch (error) {
+        byId('models_status').textContent = error.message;
+    }
+}
 function fill(data) {
     for (const [name, value] of Object.entries(data)) {
+        if (name === 'backend_model') continue;
         const field = form.elements.namedItem(name);
         if (!field) continue;
         field.value = typeof value === 'boolean' ? '' : value;
         if (typeof value === 'boolean') field.placeholder = value ? 'Saved. Leave blank to keep.' : 'No key configured';
+    }
+    if (data.backend_provider === 'custom') {
+        form.elements.backend_custom_model.value = data.backend_model;
+    } else {
+        selectBackendModel(data.backend_model);
     }
     form.elements.clear_frontend_key.checked = false;
     form.elements.clear_backend_key.checked = false;
@@ -127,9 +174,14 @@ byId('unlock').addEventListener('submit', action(async () => {
     byId('unlock').hidden = true;
     byId('admin').hidden = false;
     status.textContent = '';
+    loadModels();
 }));
 form.addEventListener('submit', action(async () => {
     const values = Object.fromEntries(new FormData(form));
+    if (values.backend_provider === 'custom') {
+        values.backend_model = values.backend_custom_model;
+    }
+    delete values.backend_custom_model;
     for (const kind of ['frontend', 'backend']) {
         const key = kind + '_key';
         if (values['clear_' + key]) values[key] = '';

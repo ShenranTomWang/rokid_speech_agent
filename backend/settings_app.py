@@ -19,7 +19,7 @@ from codex_options import task_options
 
 FIELDS = (
     "frontend_provider", "frontend_model", "frontend_url", "frontend_key", "backend_model",
-    "backend_url", "backend_key", "backend_permission",
+    "backend_provider", "backend_url", "backend_key", "backend_permission",
 )
 
 
@@ -53,15 +53,21 @@ class Settings:
         with self.lock:
             saved = dict(self.db.execute("SELECT name, value FROM app_settings"))
         model, permission = task_options({})
+        backend_url = os.getenv("BACKEND_OPENAI_URL", "")
+        backend_key = os.getenv("BACKEND_OPENAI_KEY", "")
+        provider = saved.get("backend_provider") or os.getenv("BACKEND_PROVIDER") or (
+            "custom" if saved.get("backend_url", backend_url) or saved.get("backend_key", backend_key) else "chatgpt"
+        )
         defaults = {
             "frontend_provider": os.getenv("FRONTEND_PROVIDER", "rokid"),
             "frontend_model": os.getenv("FRONTEND_MODEL", "gpt-4o-mini"),
             "frontend_url": os.getenv("FRONTEND_OPENAI_URL", "https://api.openai.com/v1"),
             "frontend_key": os.getenv("FRONTEND_OPENAI_KEY", ""),
-            "backend_model": model,
+            "backend_provider": provider,
+            "backend_model": os.getenv("BACKEND_MODEL") or ("auto" if provider == "chatgpt" else model),
             "backend_permission": permission,
-            "backend_url": os.getenv("BACKEND_OPENAI_URL", ""),
-            "backend_key": os.getenv("BACKEND_OPENAI_KEY", ""),
+            "backend_url": backend_url,
+            "backend_key": backend_key,
         }
         return {name: saved.get(name, defaults[name]) for name in FIELDS}
 
@@ -82,6 +88,8 @@ class Settings:
                     raise ValueError("Invalid value for " + name)
                 values[name] = body[name].strip()
             task_options({"model": values["backend_model"], "permission": values["backend_permission"]})
+            if values["backend_provider"] not in ("chatgpt", "custom"):
+                raise ValueError("Choose ChatGPT sign-in or Custom endpoint for Codex")
             if values["frontend_provider"] not in ("rokid", "custom"):
                 raise ValueError("Choose Rokid native or Custom endpoint")
             if values["frontend_provider"] == "custom":

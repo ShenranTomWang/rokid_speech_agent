@@ -87,9 +87,9 @@ uv sync --project backend --locked
 uv run --project backend --locked python backend/server.py
 ```
 
-Install the Codex CLI on the server and authenticate its service account with `codex login`. By default each worker invokes `codex exec --approve-for-me --model gpt-6.2-sol` in a temporary workspace and saves the final reply in SQLite. Set `BACKEND_MODEL` to override the deployment’s default model, `BACKEND_CODEX_BIN` to select a CLI executable, or `BACKEND_CODEX_TIMEOUT` to change the 600-second execution limit.
+Install the Codex CLI on the server and run `codex login` to sign in with your ChatGPT account. **ChatGPT sign-in** is the default for delegated tasks. In the backend settings, choose **Codex default** or select a model from the CLI’s catalog for that account. Each task runs in a temporary workspace and saves its reply in SQLite. Set `BACKEND_MODEL` to override the default model, `BACKEND_CODEX_BIN` to select a CLI executable, or `BACKEND_CODEX_TIMEOUT` to change the 600-second execution limit.
 
-To use an API key, set `BACKEND_OPENAI_KEY` in the server environment. Set `BACKEND_OPENAI_URL` to override the default OpenAI API base URL. A custom endpoint must support the OpenAI Responses API. Delegated tasks use Codex’s built-in tools. Use Codex CLI 0.166.0 or later for GPT-6.2 Sol.
+For an API-key setup, select **Custom Responses API endpoint** and enter the model, base URL, and key in the backend settings. A blank base URL uses `https://api.openai.com/v1`. For environment-only setup, including the laptop dev frontend, use `BACKEND_PROVIDER=custom` with `BACKEND_OPENAI_KEY` and optionally `BACKEND_OPENAI_URL`. Existing custom configurations continue to select the custom provider until another provider is saved. Delegated tasks use Codex’s built-in tools.
 
 The user can request a Codex model ID and permission mode when delegating, reusing, or steering a task. The tools accept optional `model` and `permission` fields. `approve_for_me` uses automatic review. `read_only` and `workspace_write` run within their respective sandboxes without interactive approval. Reuse and steering inherit the existing task’s settings unless explicitly overridden.
 

@@ -3,13 +3,74 @@ import json
 from dataclasses import dataclass
 import os
 from pathlib import Path
+from queue import Empty, Queue
 import re
 import signal
 import subprocess
 import tempfile
+import threading
 import time
 
-from codex_options import PERMISSIONS, task_options
+from codex_options import DEFAULT_MODEL, PERMISSIONS, task_options
+
+
+def subscription_env():
+    return {
+        name: value for name, value in os.environ.items()
+        if name not in ("OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL")
+    }
+
+
+def subscription_models():
+    command = [
+        os.environ.get("BACKEND_CODEX_BIN", "codex"), "-c", 'forced_login_method="chatgpt"',
+        "-c", 'model_provider="openai"', "app-server", "--listen", "stdio://",
+    ]
+    with tempfile.TemporaryDirectory(prefix="rokid_models_") as directory, subprocess.Popen(
+        command, cwd=directory, env=subscription_env(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL, text=True, encoding="utf-8",
+    ) as process:
+        lines = Queue()
+
+        def read_messages():
+            for line in process.stdout:
+                lines.put(line)
+            lines.put(None)
+
+        threading.Thread(target=read_messages, daemon=True).start()
+        try:
+            deadline = time.monotonic() + 12
+
+            def send(message):
+                process.stdin.write(json.dumps(message) + "\n")
+                process.stdin.flush()
+
+            def result(request_id):
+                while True:
+                    line = lines.get(timeout=max(0, deadline - time.monotonic()))
+                    if line is None:
+                        raise ValueError("Codex could not load models")
+                    message = json.loads(line)
+                    if message.get("id") == request_id:
+                        if "error" in message:
+                            raise ValueError("Codex could not load models")
+                        return message["result"]
+
+            send({"id": 1, "method": "initialize", "params": {
+                "clientInfo": {"name": "rokid_speech_agent", "version": "1.0.0"},
+            }})
+            result(1)
+            send({"method": "initialized"})
+            send({"id": 2, "method": "model/list", "params": {"limit": 100}})
+            return [
+                {"id": model["model"], "name": model["displayName"]}
+                for model in result(2)["data"] if not model.get("hidden")
+            ]
+        except (Empty, OSError, ValueError, KeyError) as error:
+            raise ValueError("Could not load Codex models. Check codex login on the backend host.") from error
+        finally:
+            if process.poll() is None:
+                process.kill()
 
 
 @dataclass(frozen=True)
@@ -68,21 +129,25 @@ def complete(task, current, settings=None):
         model, permission = task_options({}, task)
         command = [
             os.environ.get("BACKEND_CODEX_BIN", "codex"), "exec", "--ephemeral",
-            "--ignore-user-config", "--skip-git-repo-check", "--model", model,
+            "--ignore-user-config", "--skip-git-repo-check",
             *PERMISSIONS[permission],
             "--output-schema", str(schema), "--output-last-message", str(result),
             "-c", 'shell_environment_policy.inherit="none"',
         ]
-        env = os.environ.copy()
-        if settings is not None:
+        provider = settings.get("backend_provider") if settings is not None else os.getenv("BACKEND_PROVIDER")
+        if not provider:
+            provider = "custom" if os.getenv("BACKEND_OPENAI_URL") or os.getenv("BACKEND_OPENAI_KEY") else "chatgpt"
+        custom_provider = provider == "custom"
+        env = os.environ.copy() if custom_provider else subscription_env()
+        if custom_provider and settings is not None:
             for name, field in (("BACKEND_OPENAI_URL", "backend_url"), ("BACKEND_OPENAI_KEY", "backend_key")):
                 if settings[field]:
                     env[name] = settings[field]
                 else:
                     env.pop(name, None)
-        endpoint = env.get("BACKEND_OPENAI_URL")
-        custom_provider = bool(env.get("BACKEND_OPENAI_KEY") or endpoint)
         if custom_provider:
+            endpoint = env.get("BACKEND_OPENAI_URL")
+            command += ["--model", DEFAULT_MODEL if model == "auto" else model]
             command += [
                 "-c", 'model_provider="rokid_api"',
                 "-c", 'model_providers.rokid_api.name="OpenAI Responses"',
@@ -93,6 +158,10 @@ def complete(task, current, settings=None):
             ]
             if env.get("BACKEND_OPENAI_KEY"):
                 command += ["-c", 'model_providers.rokid_api.env_key="BACKEND_OPENAI_KEY"']
+        else:
+            command += ["-c", 'forced_login_method="chatgpt"', "-c", 'model_provider="openai"']
+            if model != "auto":
+                command += ["--model", model]
         timeout = int(env.get("BACKEND_CODEX_TIMEOUT", "600"))
         if not current():
             return ""
