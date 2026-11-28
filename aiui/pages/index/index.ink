@@ -5,8 +5,6 @@
 </script>
 
 <script setup>
-import config from '../../config.js';
-import { demoTask, demoTurn, mockVoiceLevel } from '../../lib/demo.js';
 import { createCancellation } from '../../lib/http.js';
 import { scanSettings } from '../../lib/pairing.js';
 import { runTurn } from '../../lib/agent.js';
@@ -63,17 +61,11 @@ export default {
     },
 
     onLoad() {
-        this.demo = config.demo === true;
-        this.demoTurns = 0;
-        this.demoTasks = new Map();
-        this.settings = this.demo ? {} : loadSettings();
-        const saved = this.demo ? {} : read('conversation', null) || { chat: read('chat', []) };
-        this.chat = this.demo ? [
-            { role: 'user', content: 'What could I do by the waterfront this weekend?' },
-            { role: 'assistant', content: 'Try a walk from English Bay along the seawall.' },
-        ] : (saved.chat || []).map(restoreMessage);
+        this.settings = loadSettings();
+        const saved = read('conversation', null) || { chat: read('chat', []) };
+        this.chat = (saved.chat || []).map(restoreMessage);
         this.completionIds = new Set(saved.completionIds || []);
-        this.showHistory({ needsPairing: !this.demo && !this.settings.paired && !this.settings.devPreview });
+        this.showHistory({ needsPairing: !this.settings.paired && !this.settings.devPreview });
     },
 
     onShow() {
@@ -96,10 +88,6 @@ export default {
             this.pollTimer = null;
         }
         this.poll?.abort();
-        if (this.demoReply != null) {
-            clearTimeout(this.demoReply);
-            this.demoReply = null;
-        }
         this.cancelVoice();
         this.setData({ recording: false, chatStatus: '' });
     },
@@ -107,10 +95,6 @@ export default {
     onUnload() {
         this.onHide();
         this.turn?.abort();
-        for (const task of this.demoTasks.values()) {
-            clearTimeout(task.timer);
-        }
-        this.demoTasks.clear();
     },
 
     onNetworkStatus(event) {
@@ -393,7 +377,7 @@ export default {
     },
 
     selectMessage(event) {
-        if (this.data.recording || this.turn || this.demoReply != null || this.data.needsPairing) {
+        if (this.data.recording || this.turn || this.data.needsPairing) {
             return;
         }
         const index = Number(event.currentTarget?.dataset?.index ?? event.target?.dataset?.index);
@@ -447,24 +431,20 @@ export default {
     },
 
     activateCursor() {
-        if (this.turn || this.demoReply != null || this.settings.devPreview) {
+        if (this.turn || this.settings.devPreview) {
             return;
         }
         if (!this.data.recording && !this.recognition) {
             this.showHistory({ selected: -1, replyTo: this.selectedReply() });
         }
-        if (this.demo) {
-            this.recordDemo();
-        } else {
-            this.toggleVoice();
-        }
+        this.toggleVoice();
     },
 
     onKeyUp(event) {
         if (!this.data.needsPairing && !this.data.recording && !this.recognition
             && (event.code === 'ArrowUp' || event.code === 'ArrowDown')) {
             event.preventDefault();
-            if (!this.chat.length || this.turn || this.demoReply != null || this.pendingReveal) {
+            if (!this.chat.length || this.turn || this.pendingReveal) {
                 return;
             }
             const direction = event.code === 'ArrowUp' ? -1 : 1;
@@ -503,64 +483,6 @@ export default {
             dotWidth: 8 + Math.round(level * 4),
             dotHeight: 8 + Math.round(level * 12),
         });
-    },
-
-    recordDemo() {
-        if (!this.demo || this.data.recording || this.data.cancellingDraft || this.demoReply != null) {
-            return;
-        }
-        const replyTo = this.data.replyTo;
-        const taskReply = Boolean(replyTo?.completion);
-        const [input, reply] = taskReply
-            ? ['Can you expand on that result?', replyTo.content]
-            : replyTo
-                ? ['Can you tell me more about that?', 'For a waterfront walk, start at English Bay and head toward Stanley Park.']
-            : demoTurn(this.demoTurns);
-        const words = input.split(' ');
-        const start = Date.now();
-        this.setData({ recording: true, draft: '', chatStatus: '' });
-        this.demoPulse = setInterval(() => {
-            const elapsed = Date.now() - start;
-            this.updateDot(mockVoiceLevel(elapsed));
-            const count = Math.min(words.length, 1 + Math.floor(elapsed * words.length / 4000));
-            this.setData({ draft: words.slice(0, count).join(' ') });
-        }, 80);
-        this.demoRecording = setTimeout(() => {
-            this.cancelVoice();
-            this.chat.push({ role: 'user', content: input, replyTo, taskAnswer: taskReply });
-            this.showHistory({ chatStatus: taskReply ? 'Sent to Codex' : 'Thinking…' });
-            this.demoReply = setTimeout(() => {
-                this.demoReply = null;
-                this.demoTurns += 1;
-                let response = reply;
-                if (!replyTo && this.demoTurns % 2 === 1) {
-                    const id = 'demo_' + this.demoTurns;
-                    const { label, output } = demoTask(this.demoTurns);
-                    const timer = setTimeout(() => {
-                        this.demoTasks.delete(id);
-                        this.updateDemoBadges();
-                        this.chat.push(completionMessage({
-                            status: 'completed', goal: label, source_message: input, output,
-                        }));
-                        this.showHistory();
-                    }, 12000);
-                    this.demoTasks.set(id, { label, timer });
-                    this.updateDemoBadges();
-                    response = 'I started a task for ' + label.toLowerCase() + '.';
-                }
-                this.chat.push(taskReply
-                    ? { role: 'assistant', content: response, title: replyTo.title, completion: true }
-                    : { role: 'assistant', content: response });
-                this.showHistory({ chatStatus: '' });
-            }, 650);
-        }, 4000);
-    },
-
-    updateDemoBadges() {
-        const active = Array.from(this.demoTasks, ([id, task]) => ({
-            id, label: task.label, status: 'running',
-        })).reverse();
-        this.setData({ badges: active.slice(0, 2), extraTasks: Math.max(0, active.length - 2) });
     },
 
     toggleVoice() {
@@ -630,14 +552,6 @@ export default {
         if (this.cancelAnimationTimer != null) {
             clearTimeout(this.cancelAnimationTimer);
             this.cancelAnimationTimer = null;
-        }
-        if (this.demoRecording != null) {
-            clearTimeout(this.demoRecording);
-            this.demoRecording = null;
-        }
-        if (this.demoPulse != null) {
-            clearInterval(this.demoPulse);
-            this.demoPulse = null;
         }
         const recognition = this.recognition;
         this.recognition = null;

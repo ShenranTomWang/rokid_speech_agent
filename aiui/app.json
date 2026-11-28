@@ -1,4 +1,5 @@
 {
+  "agentName": "Rokid Speech Agent",
   "pages": ["pages/index/index"],
   "permissions": ["RECORD_AUDIO", "INTERNET", "CAMERA", "GEOLOCATION"]
 }

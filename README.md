@@ -2,30 +2,67 @@
 
 The AIUI frontend uses Rokid's host speech recognition, keeps a local chat history across page launches, and defaults to Rokid’s native AIUI model and supports a custom OpenAI-compatible chat endpoint. It delegates longer work to a Python task server. Tasks run independently of the glasses page and are persisted in SQLite. The chat panel shows task badges while work is active.
 
-## Preview and run on glasses
+## Install on Rokid glasses
 
-Install Node.js 20+ and the Rokid CLI with `npm install -g @yodaos-pkg/aix-cli`. From the repository root:
+Install Node.js 20+, Android Platform Tools (`adb`), and the Rokid CLI (`npm install -g @yodaos-pkg/aix-cli`). From the repository root, build the package with the default `aiui/config.js` so the glasses can obtain their settings through QR pairing:
 
 ```sh
+mkdir -p dist
 aix check ./aiui
-aix preview ./aiui --dev --launch
-aix pack ./aiui -o /tmp/rokid_speech_agent.aix
+aix pack ./aiui -o dist/rokid_speech_agent.aix
 ```
 
-With the glasses connected and authorized in Developer Mode:
+Connect the glasses with a USB data cable, enable USB debugging on the glasses, and accept the computer authorization prompt. In the `adb devices -l` output, the glasses should show as `device`. Then check Rokid Developer Mode, enable it if needed, and install and launch the package:
 
 ```sh
 adb devices -l
 aix device
-aix install ./aiui
-aix launch-page ./aiui
+aix device set-dev
+aix install ./dist/rokid_speech_agent.aix
+aix launch-page ./dist/rokid_speech_agent.aix
 ```
+
+Start the [task server](#task-server-and-model-configuration) and generate a pairing QR in its settings UI. On the glasses, press **Enter** on the **Pairing required** screen and scan that QR to connect the app. The laptop development frontend is a separate preview. For a later update, rebuild and install the new package using the same project agent ID.
 
 Target hardware is Rokid AI Glasses Gen 1, firmware `1.29.013`. Confirm that its installed AIUI runtime supports the package, microphone capture, speech recognition and key input. To check offline dictation separately from the network-dependent model, disable glasses networking, press **Enter** to start live transcription and **Enter** again to finish, and verify an original sentence appears as a **YOU** message. App speech access and offline recognition on that firmware require hardware verification.
 
+## Install wirelessly without a USB data cable
+
+### Use AIUI Studio and the Hi Rokid app
+
+This is Rokid's documented cable-free route. You’ll need a Rokid account, the Hi Rokid phone app connected to your glasses, and internet access. This uses Studio's cloud resource sync for device testing.
+
+1. Sign in to [AIUI Studio Global](https://aiui-global.rokid.com/) with the Rokid account you use in Hi Rokid. Create a project using **Local import** and select this repository’s `aiui` folder. Use the default `aiui/config.js` so the upload contains no API keys. [Rokid Studio quickstart](https://open.rokid.com/aiui/guide/quickstart/quickstart?lang=en-US&version=0.19.0)
+2. In Studio, open **Build & Review**, choose **AIX Packaging**, and save the agent information. Wait for the upload to finish. Use the name **Rokid Speech Agent** when prompted. [Rokid device debugging guide](https://open.rokid.com/aiui/guide/debug/real_device_debug?lang=en-US&version=latest)
+3. In **Hi Rokid**, connect your glasses and open **Settings → Developer Options → AIUI → Update glasses resource**. Wait for the app to confirm that the glasses downloaded the resource package. Then say **“Hi Rokid, open the Rokid Speech Agent.”** If that menu is missing, check that the phone app is current, the glasses are connected, and you’re signed in to the same account as Studio. [Rokid device debugging guide](https://open.rokid.com/aiui/guide/debug/real_device_debug?lang=en-US&version=latest)
+4. Start the [task server](#task-server-and-model-configuration) and generate its pairing QR. On the glasses, press **Enter** at **Pairing required** and scan the backend QR. For an app update, package and save a new version in the same Studio project, then repeat the resource update in Hi Rokid.
+
+### Install the local package over Wi-Fi ADB, if available
+
+Use this option if the glasses themselves expose Android **Wireless debugging → Pair device with pairing code**. The **Glasses ADB debugging** toggle in Hi Rokid alone does not supply a wireless pairing address. Availability of Android Wireless debugging on the Gen 1 target firmware is unverified. If you can’t open the pairing screen, use the Studio route above. [Android wireless debugging](https://developer.android.com/tools/adb#connect-to-a-device-over-wi-fi)
+
+1. Put your computer and glasses on the same Wi-Fi network. Enable **Wireless debugging** on the glasses and open the pairing-code screen. Run the commands below with the addresses shown on the glasses. Enter the pairing code when prompted. The pairing port and the debugging port can differ.
+
+   ```sh
+   adb pair GLASSES_IP:PAIRING_PORT
+   adb connect GLASSES_IP:DEBUGGING_PORT
+   adb devices -l
+   ```
+
+2. Once the glasses appear as `device`, install and launch the package from the repository root. Use the serial shown by `adb devices -l` in each command. Run `set-dev` only if `aix device` reports that Rokid Developer Mode is off. [Rokid CLI reference](https://open.rokid.com/aiui/tools/cli?lang=en-US&version=latest)
+
+   ```sh
+   aix device -s GLASSES_SERIAL
+   aix device set-dev -s GLASSES_SERIAL
+   aix install ./dist/rokid_speech_agent.aix -s GLASSES_SERIAL
+   aix launch-page ./dist/rokid_speech_agent.aix -s GLASSES_SERIAL
+   ```
+
+3. Scan the task server’s pairing QR as described above.
+
 ## Glasses controls
 
-Press **Enter** to start live speech recognition and again to finish. The draft user message shows interim text when supported by the host. Press **Backspace** while recording to discard the draft. The demo uses a simulated amplitude to shape the green dot. Live mode uses speech activity events because the host recognition API does not report audio amplitude. **Up** and **Down** move the cursor between messages and the new-message composer. Press **Enter** on a selected message to record a reply to it. Active tasks appear as badges at the top right.
+Press **Enter** to start live speech recognition and again to finish. The draft user message shows interim text when supported by the host. Press **Backspace** while recording to discard the draft. The green dot uses speech activity events because the host recognition API does not report audio amplitude. **Up** and **Down** move the cursor between messages and the new-message composer. Press **Enter** on a selected message to record a reply to it. Active tasks appear as badges at the top right.
 
 ## Laptop development frontend
 
@@ -38,10 +75,6 @@ python3 backend/dev_frontend.py
 Open [the laptop preview](http://127.0.0.1:8790/). Save the frontend's OpenAI-compatible base URL, API key, and model in the control panel, then use **Send message** to submit typed input. To reply to a message, select it in the glasses preview before sending. Delegated task requests and replies use the local backend and its normal Codex configuration. Set `BACKEND_OPENAI_URL` and `BACKEND_OPENAI_KEY` in the launch environment if your Codex backend requires a custom provider.
 
 The launcher binds to loopback and stores tasks and frontend API settings in `dev_tasks.sqlite` by default. The database is owner-only and contains the saved frontend key. The panel restores the settings on reload and after restarting the launcher. Leaving the key field blank keeps the saved key when the base URL matches. Restart the launcher after changing source files to rebuild the preview.
-
-## Mock demo
-
-Set `demo: true` in `aiui/config.js` to preview the workflow with local simulated events. Press **Enter** on the glasses or click the recording prompt in the AIX browser preview to run a four-second recording simulation. The first simulated query starts a task that finishes after 12 seconds. The reply appears in chat under **Subagent - <task title>** using the delegated task goal as a short heading. Every other query starts another task. Demo mode uses no microphone, model API, task server, or saved conversation. Both modes use a green inline recording dot.
 
 ## Task server and model configuration
 
