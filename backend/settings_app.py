@@ -11,6 +11,8 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from dataclasses import dataclass
+from http.client import HTTPResponse
 from urllib.parse import urlencode, urlsplit
 
 from codex_options import task_options
@@ -19,6 +21,11 @@ FIELDS = (
     "frontend_provider", "frontend_model", "frontend_url", "frontend_key", "backend_model",
     "backend_url", "backend_key", "backend_permission",
 )
+
+
+@dataclass
+class ModelStream:
+    response: HTTPResponse
 
 
 def endpoint(value):
@@ -66,7 +73,8 @@ class Settings:
 
     def save(self, body):
         with self.lock, self.db:
-            values = self.load()
+            previous = self.load()
+            values = dict(previous)
             for name in FIELDS:
                 if name not in body:
                     continue
@@ -85,11 +93,32 @@ class Settings:
             self.db.executemany(
                 "INSERT OR REPLACE INTO app_settings(name, value) VALUES (?, ?)", values.items()
             )
-            return self.public()
+            changed = values != previous
+            if changed:
+                self.db.execute("DELETE FROM app_settings WHERE name='device_digest'")
+                self.pending = None
+            return {**self.public(), "pairing_required": changed}
 
     def defaults(self):
         values = self.load()
         return {"model": values["backend_model"], "permission": values["backend_permission"]}
+
+    def dev_frontend(self):
+        with self.lock:
+            row = self.db.execute("SELECT value FROM app_settings WHERE name='dev_frontend'").fetchone()
+            return json.loads(row[0]) if row else None
+
+    def save_dev_frontend(self, url, model, key):
+        with self.lock, self.db:
+            previous = self.dev_frontend()
+            if not key and previous and previous["frontend_url"] == url:
+                key = previous["frontend_key"]
+            overrides = {"frontend_url": url, "frontend_model": model, "frontend_key": key}
+            self.db.execute(
+                "INSERT OR REPLACE INTO app_settings(name, value) VALUES ('dev_frontend', ?)",
+                (json.dumps(overrides),),
+            )
+        return overrides
 
     def pair_code(self, public_url):
         import qrcode
@@ -98,11 +127,11 @@ class Settings:
         base = endpoint(public_url)
         code = secrets.token_urlsafe(24)
         url = base + "/#" + urlencode({"rokid_pair": code})
+        with self.lock:
+            self.pending = (digest(code), time.monotonic() + 300)
         image = qrcode.make(url, image_factory=qrcode.image.svg.SvgPathImage)
         svg = io.BytesIO()
         image.save(svg)
-        with self.lock:
-            self.pending = (digest(code), time.monotonic() + 300)
         return {
             "qr": "data:image/svg+xml;base64," + base64.b64encode(svg.getvalue()).decode(),
             "expires_in": 300,
@@ -137,10 +166,10 @@ class Settings:
             self.pending = None
         return {"ok": True}
 
-    def frontend(self, body):
-        values = self.load()
-        if not isinstance(body.get("messages"), list) or body.get("stream", False):
-            raise ValueError("Expected a non-streaming chat completion with messages")
+    def frontend(self, body, overrides=None):
+        values = {**self.load(), **(overrides or {})}
+        if not isinstance(body.get("messages"), list) or not isinstance(body.get("stream", False), bool):
+            raise ValueError("Expected a chat completion with messages")
         base = endpoint(values["frontend_url"])
         headers = {"Content-Type": "application/json"}
         if values["frontend_key"]:
@@ -152,10 +181,26 @@ class Settings:
             base + "/chat/completions", json.dumps(payload).encode(), headers,
         )
         try:
-            with urllib.request.build_opener(NoRedirect()).open(request, timeout=80) as response:
+            response = urllib.request.build_opener(NoRedirect()).open(request, timeout=80)
+            if body.get("stream") and response.headers.get_content_type() == "text/event-stream":
+                return 200, ModelStream(response)
+            with response:
                 return 200, json.load(response)
         except urllib.error.HTTPError as error:
-            return 502, {"error": f"Frontend model endpoint returned HTTP {error.code}"}
+            message = f"Frontend model endpoint returned HTTP {error.code}"
+            with error:
+                if error.code == 429:
+                    try:
+                        payload = json.loads(error.read(8192))
+                        details = payload.get("error") if isinstance(payload, dict) else None
+                    except (OSError, ValueError):
+                        details = None
+                    if isinstance(details, dict):
+                        if "insufficient_quota" in (details.get("code"), details.get("type")):
+                            message += " (insufficient quota). Check API billing and usage limits."
+                        elif "rate_limit_exceeded" in (details.get("code"), details.get("type")):
+                            message += " (rate limit exceeded). Wait before retrying."
+            return 502, {"error": message}
         except (urllib.error.URLError, TimeoutError, ValueError):
             return 502, {"error": "Frontend model endpoint failed"}
 

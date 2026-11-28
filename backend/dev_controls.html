@@ -1,0 +1,136 @@
+<style>
+    .sidebar:has(.dev-controls) {
+        height: auto;
+        position: static;
+        justify-content: flex-start;
+    }
+
+    .dev-controls, .dev-controls form, .dev-controls label {
+        display: grid;
+        gap: 8px;
+    }
+
+    .dev-controls {
+        color: #111827;
+        gap: 16px;
+    }
+
+    .dev-controls h2, .dev-controls p {
+        margin: 0;
+    }
+
+    .dev-controls h2 {
+        font-size: 16px;
+    }
+
+    .dev-controls p, .dev-controls label {
+        font-size: 13px;
+    }
+
+    .dev-controls input, .dev-controls textarea, .dev-controls button {
+        min-width: 0;
+        border: 1px solid #aeb7c6;
+        border-radius: 6px;
+        padding: 8px;
+        background: #fff;
+        color: #111827;
+        font: inherit;
+    }
+
+    .dev-controls button {
+        justify-self: start;
+        background: #111827;
+        color: #fff;
+        cursor: pointer;
+    }
+
+    .dev-controls textarea {
+        resize: vertical;
+    }
+</style>
+<section class="dev-controls" aria-label="Laptop controls">
+    <form id="dev-settings">
+        <h2>Frontend API</h2>
+        <label>Base URL <input name="url" type="url" value="https://api.openai.com/v1" required></label>
+        <label>API key <input name="key" type="password" autocomplete="off"></label>
+        <label>Model <input name="model" value="gpt-6.2-sol" required></label>
+        <button type="submit">Save API settings</button>
+    </form>
+    <form id="dev-send">
+        <h2>Typed input</h2>
+        <p>To reply to a message, select it in the preview before sending.</p>
+        <label>Message <textarea name="text" rows="3" required></textarea></label>
+        <button type="submit" disabled>Send message</button>
+    </form>
+    <p id="dev-status" role="status"></p>
+</section>
+<script type="module">
+    const settings = document.getElementById('dev-settings');
+    const send = document.getElementById('dev-send');
+    const status = document.getElementById('dev-status');
+
+    async function request(path, body) {
+        const headers = { Authorization: 'Bearer __DEV_TOKEN__' };
+        const options = { headers };
+        if (body !== undefined) {
+            headers['Content-Type'] = 'application/json';
+            options.method = 'POST';
+            options.body = JSON.stringify(body);
+        }
+        const response = await fetch(path, options);
+        const result = await response.json();
+        if (response.status === 401) {
+            throw new Error('Preview session expired. Reload this tab.');
+        }
+        if (!response.ok) {
+            throw new Error(result.error || 'Request failed');
+        }
+        return result;
+    }
+
+    function settingsReady(hasKey) {
+        const key = settings.elements.namedItem('key');
+        key.value = '';
+        key.placeholder = hasKey ? 'Saved key · leave blank to keep it' : '';
+        send.querySelector('button').disabled = false;
+        status.textContent = 'Using saved API settings.';
+    }
+
+    function bind(form, path, onSuccess) {
+        const button = form.querySelector('button');
+        form.addEventListener('submit', async event => {
+            event.preventDefault();
+            button.disabled = true;
+            try {
+                const body = Object.fromEntries(new FormData(form));
+                onSuccess(await request(path, body));
+            } catch (error) {
+                status.textContent = error.message;
+            } finally {
+                button.disabled = false;
+            }
+        });
+    }
+
+    bind(settings, '/dev/settings', result => settingsReady(result.has_key));
+    bind(send, '/dev/send', () => {
+        send.reset();
+        status.textContent = 'Message queued for the preview.';
+    });
+
+    const save = settings.querySelector('button');
+    save.disabled = true;
+    try {
+        const saved = await request('/dev/settings');
+        if (saved.saved) {
+            settings.elements.namedItem('url').value = saved.url;
+            settings.elements.namedItem('model').value = saved.model;
+            settingsReady(saved.has_key);
+        }
+    } catch (error) {
+        status.textContent = error.message;
+    } finally {
+        save.disabled = false;
+    }
+</script>
+

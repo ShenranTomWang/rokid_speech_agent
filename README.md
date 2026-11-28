@@ -25,11 +25,23 @@ Target hardware is Rokid AI Glasses Gen 1, firmware `1.29.013`. Confirm that its
 
 ## Glasses controls
 
-Press **Enter** to start live speech recognition and again to finish. The draft user message shows interim text when supported by the host. Press **Backspace** while recording to discard the draft. The demo uses a simulated amplitude to shape the green dot. Live mode uses speech activity events because the host recognition API does not report audio amplitude. **Up** and **Down** scroll the conversation. Active tasks appear as badges at the top right.
+Press **Enter** to start live speech recognition and again to finish. The draft user message shows interim text when supported by the host. Press **Backspace** while recording to discard the draft. The demo uses a simulated amplitude to shape the green dot. Live mode uses speech activity events because the host recognition API does not report audio amplitude. **Up** and **Down** move the cursor between messages and the new-message composer. Press **Enter** on a selected message to record a reply to it. Active tasks appear as badges at the top right.
+
+## Laptop development frontend
+
+With the AIX and Codex CLIs installed, run this from the repository root:
+
+```sh
+python3 backend/dev_frontend.py
+```
+
+Open [the laptop preview](http://127.0.0.1:8790/). Save the frontend's OpenAI-compatible base URL, API key, and model in the control panel, then use **Send message** to submit typed input. To reply to a message, select it in the glasses preview before sending. Delegated task requests and replies use the local backend and its normal Codex configuration. Set `BACKEND_OPENAI_URL` and `BACKEND_OPENAI_KEY` in the launch environment if your Codex backend requires a custom provider.
+
+The launcher binds to loopback and stores tasks and frontend API settings in `dev_tasks.sqlite` by default. The database is owner-only and contains the saved frontend key. The panel restores the settings on reload and after restarting the launcher. Leaving the key field blank keeps the saved key when the base URL matches. Restart the launcher after changing source files to rebuild the preview.
 
 ## Mock demo
 
-Set `demo: true` in `aiui/config.js` to preview the workflow with local simulated events. Press **Enter** on the glasses or click the recording prompt in the AIX browser preview to run a four-second recording simulation. The first simulated query starts a task that finishes after 12 seconds. The reply appears in chat under **Subagent - <task title>** with the original request quoted. Every other query starts another task. Demo mode uses no microphone, model API, task server, or saved conversation. Both modes use a green inline recording dot.
+Set `demo: true` in `aiui/config.js` to preview the workflow with local simulated events. Press **Enter** on the glasses or click the recording prompt in the AIX browser preview to run a four-second recording simulation. The first simulated query starts a task that finishes after 12 seconds. The reply appears in chat under **Subagent - <task title>** using the delegated task goal as a short heading. Every other query starts another task. Demo mode uses no microphone, model API, task server, or saved conversation. Both modes use a green inline recording dot.
 
 ## Task server and model configuration
 
@@ -52,11 +64,11 @@ The backend starts a Cloudflare Quick Tunnel automatically and uses its public H
 
 1. Open `http://127.0.0.1:8787/` on the backend computer and unlock the settings UI with `AGENT_TOKEN`.
 2. Under **Glasses chat model**, keep **Rokid native** to use the AIUI runtime’s model without a separate provider key, or choose **Custom endpoint** and enter the model ID, Chat Completions base URL, and API key. Configure delegated Codex separately.
-3. Save the settings. Once the server prints `Glasses HTTPS tunnel:`, select **Generate pairing QR**. On the glasses, select **Pair settings** and scan the QR. If the tunnel is unavailable, check the server log and confirm `cloudflared` is on your `PATH`.
+3. Save the settings. Once the server prints `Glasses HTTPS tunnel:`, select **Generate pairing QR**. On the glasses, press **Enter** on the **Pairing required** screen and scan the QR. If the tunnel is unavailable, check the server log and confirm `cloudflared` is on your `PATH`.
 
 For a deployment with an existing stable HTTPS reverse proxy, set `AGENT_PUBLIC_URL` at startup to skip the Quick Tunnel. Route device endpoints through that proxy and keep admin routes local.
 
-The one-time QR expires after five minutes. Pairing grants one logical glasses installation access to tasks and the frontend model proxy. Pairing another installation or revoking access invalidates the previous glasses token. Model keys stay server-side in the task database, so protect the database and backups as credentials. Save applies model, key, endpoint, and default-permission updates without a server restart. Glasses already paired to the same server use these changes without scanning again. Backend model and permission defaults apply to new tasks. Existing tasks keep their selections unless steered with an override.
+The one-time QR expires after five minutes. Pairing grants one logical glasses installation access to tasks and the frontend model proxy. Pairing another installation or revoking access invalidates the previous glasses token. Model keys stay server-side in the task database, so protect the database and backups as credentials. Saving changed settings revokes the glasses token and invalidates any outstanding QR. The glasses return to the pairing screen on the next authenticated request. Generate and scan a fresh QR to resume. Saving identical settings keeps the current pairing. Backend model and permission defaults apply to new tasks. Existing tasks keep their selections unless steered with an override.
 
 Paired glasses check the frontend provider at the start of each turn. In native mode, the app uses AIUI's `LanguageModel` for chat and history compaction. The app handles native tool-call events and supplies results as text in the next model request. In custom mode, it uses Chat Completions function calling through the backend. If the native model is unavailable on the target runtime, choose **Custom endpoint**.
 

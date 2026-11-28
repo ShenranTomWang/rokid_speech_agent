@@ -22,6 +22,9 @@ export function write(key, value) {
 }
 
 export function loadSettings() {
+    if (config.devPreview) {
+        return { ...defaults, ...config, paired: false };
+    }
     const paired = read('paired_settings', null);
     return { ...defaults, ...read('settings', {}), ...config, ...paired, paired: Boolean(paired) };
 }

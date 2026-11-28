@@ -136,8 +136,14 @@ form.addEventListener('submit', action(async () => {
         else if (!values[key]?.trim()) delete values[key];
         delete values['clear_' + key];
     }
-    fill(await request('admin/settings', values));
-    byId('save_status').textContent = 'Saved. New requests use these settings immediately.';
+    const result = await request('admin/settings', values);
+    fill(result);
+    if (result.pairing_required) {
+        hideQr();
+    }
+    byId('save_status').textContent = result.pairing_required
+        ? 'Saved. Generate a new QR to reconnect your glasses.'
+        : 'No settings changed.';
 }, byId('save_status')));
 function hideQr() {
     byId('qr').hidden = true;

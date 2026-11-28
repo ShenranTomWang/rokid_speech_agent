@@ -8,13 +8,18 @@ import './web_search.js';
 import './memory_tools.js';
 import { request } from '../lib/http.js';
 import { tools } from './registry.js';
+import { taskPath } from './task_helpers.js';
 
 export function taskClient(settings, signal, sourceMessage) {
-    const send = (path, body) => request(settings.taskUrl, path, settings.taskToken, body, signal);
+    const send = (path, body) => request(settings.taskUrl, path, settings.taskToken, body, signal, settings.devPreview);
     return {
         listActive: () => send('/tasks?status=active'),
+        listAll: () => send('/tasks'),
         completions: () => send('/task-completions'),
         acknowledge: ids => send('/task-completions/ack', { ids }),
+        answer: ({ id, revision }, answer) => send(taskPath(id) + '/answer', { revision, answer }),
+        followUp: (id, instruction) => send(taskPath(id) + '/follow-up', { instruction }),
+        previewInput: () => send('/dev/input', {}),
         definitions: Array.from(tools.values(), tool => ({
             type: 'function',
             function: {

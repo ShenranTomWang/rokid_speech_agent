@@ -13,11 +13,16 @@ from urllib.parse import parse_qs, urlsplit
 
 from notifications import configured_sender, deliver
 from codex_options import task_options
-from codex_runner import complete
+from codex_runner import CodexRunError, InputRequest, complete
 from public_tunnel import PublicTunnel
-from settings_app import Settings, endpoint
+from settings_app import ModelStream, Settings, endpoint
 
-ACTIVE = ("queued", "running")
+ACTIVE = ("queued", "running", "awaiting_input")
+
+
+def public_task(task):
+    guidance = [entry for entry in json.loads(task["guidance"]) if isinstance(entry, str)]
+    return {**task, "guidance": json.dumps(guidance)}
 
 
 class Tasks:
@@ -47,6 +52,14 @@ class Tasks:
                     task_id TEXT PRIMARY KEY REFERENCES tasks(id)
                 )
             """)
+            self.db.execute("""
+                CREATE TABLE IF NOT EXISTS task_answers (
+                    task_id TEXT NOT NULL REFERENCES tasks(id),
+                    revision INTEGER NOT NULL,
+                    answer TEXT NOT NULL,
+                    PRIMARY KEY (task_id, revision)
+                )
+            """)
             columns = {row["name"] for row in self.db.execute("PRAGMA table_info(tasks)")}
             if "source_task_id" not in columns:
                 self.db.execute("ALTER TABLE tasks ADD COLUMN source_task_id TEXT REFERENCES tasks(id)")
@@ -68,7 +81,7 @@ class Tasks:
     def list(self, active_only=False):
         query = "SELECT * FROM tasks"
         if active_only:
-            query += " WHERE status IN (?, ?)"
+            query += " WHERE status IN (?, ?, ?)"
         with self.lock:
             rows = self.db.execute(query + " ORDER BY rowid DESC", ACTIVE if active_only else ())
             return [dict(row) for row in rows]
@@ -98,19 +111,24 @@ class Tasks:
                 raise KeyError("Unknown task")
             return dict(row)
 
-    def create(self, goal, source_task_id=None, source_message="", options=None):
+    def create(self, goal, source_task_id=None, source_message="", options=None, follow_up=None):
         task_id = str(uuid.uuid4())
         with self.lock, self.db:
             source = self.get(source_task_id) if source_task_id is not None else None
-            if source is not None and source["status"] != "completed":
+            if follow_up is not None:
+                if source["status"] in ACTIVE:
+                    raise ValueError("Only ended tasks can receive a follow-up")
+                goal = source["goal"]
+            elif source is not None and source["status"] != "completed":
                 raise ValueError("Only completed tasks can be reused")
             model, permission = task_options(options or {}, {**self.defaults(), **(source or {})})
+            guidance = [] if follow_up is None else [{"user_follow_up": follow_up}]
             self.db.execute(
                 """
-                INSERT INTO tasks(id, goal, status, source_task_id, source_message, model, permission)
-                VALUES (?, ?, 'queued', ?, ?, ?, ?)
+                INSERT INTO tasks(id, goal, status, source_task_id, source_message, model, permission, guidance)
+                VALUES (?, ?, 'queued', ?, ?, ?, ?, ?)
                 """,
-                (task_id, goal, source_task_id, source_message, model, permission),
+                (task_id, goal, source_task_id, source_message, model, permission, json.dumps(guidance)),
             )
         self.pool.submit(self.run, task_id, 0)
         return self.get(task_id)
@@ -130,12 +148,36 @@ class Tasks:
             )
             with self.db:
                 self.db.execute(
-                    "UPDATE tasks SET status=?, revision=?, guidance=?, model=?, permission=? WHERE id=?",
+                    "UPDATE tasks SET status=?, revision=?, guidance=?, model=?, permission=?, output='' WHERE id=?",
                     (status, revision, json.dumps(guidance), model, permission, task_id),
                 )
             if action == "steer":
                 self.pool.submit(self.run, task_id, revision)
             return self.get(task_id)
+
+    def answer(self, task_id, revision, answer):
+        with self.lock:
+            task = self.get(task_id)
+            receipt = self.db.execute(
+                "SELECT answer FROM task_answers WHERE task_id=? AND revision=?",
+                (task_id, revision),
+            ).fetchone()
+            if receipt is not None and receipt["answer"] == answer:
+                return
+            if task["status"] != "awaiting_input" or task["revision"] != revision:
+                raise ValueError("This task question is no longer open")
+            guidance = json.loads(task["guidance"])
+            guidance.append({"question": task["output"], "user_answer": answer})
+            with self.db:
+                self.db.execute(
+                    "INSERT INTO task_answers(task_id, revision, answer) VALUES (?, ?, ?)",
+                    (task_id, revision, answer),
+                )
+                self.db.execute(
+                    "UPDATE tasks SET status='queued', revision=?, guidance=?, output='' WHERE id=?",
+                    (revision + 1, json.dumps(guidance), task_id),
+                )
+            self.pool.submit(self.run, task_id, revision + 1)
 
     def run(self, task_id, revision):
         with self.lock, self.db:
@@ -159,7 +201,12 @@ class Tasks:
                 prior_tasks.append(source)
                 source_id = source["source_task_id"]
             output = self.complete({**task, "prior_tasks": prior_tasks[::-1]}, current)
-            status = "completed"
+            if isinstance(output, InputRequest):
+                status, output = "awaiting_input", output.question
+            else:
+                status = "completed"
+        except CodexRunError as error:
+            status, output = "failed", str(error)
         except Exception as error:
             status = "failed"
             output = f"Backend request failed ({type(error).__name__})."
@@ -168,7 +215,7 @@ class Tasks:
                 "UPDATE tasks SET status=?, output=? WHERE id=? AND revision=? AND status='running'",
                 (status, output, task_id, revision),
             ).rowcount
-            if changed and self.notify:
+            if changed and self.notify and status != "awaiting_input":
                 self.db.execute(
                     "INSERT INTO notification_outbox(id, status) VALUES (?, ?)", (task_id, status)
                 )
@@ -191,7 +238,7 @@ class Tasks:
             self.db.execute("DELETE FROM notification_outbox WHERE id=?", (task_id,))
 
 
-def serve():
+def serve(dev=None):
     token = os.environ["AGENT_TOKEN"]
     if not token:
         raise ValueError("AGENT_TOKEN must be nonempty")
@@ -212,6 +259,22 @@ def serve():
     class Handler(BaseHTTPRequestHandler):
         admin_enabled = True
         def reply(self, status, data):
+            if isinstance(data, ModelStream):
+                with data.response as upstream:
+                    self.send_response(status)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.send_header("Cache-Control", "no-cache, no-transform")
+                    self.send_header("X-Accel-Buffering", "no")
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.close_connection = True
+                    try:
+                        while chunk := upstream.read1(8192):
+                            self.wfile.write(chunk)
+                            self.wfile.flush()
+                    except OSError:
+                        pass
+                return
             body = json.dumps(data).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
@@ -249,7 +312,8 @@ def serve():
             if self.command == "POST" and path == ["frontend", "chat", "completions"]:
                 return settings.frontend(self.body(limit=2_000_000))
             if self.command == "GET" and path == ["tasks"]:
-                return 200, tasks.list(active_only=parse_qs(route.query).get("status") == ["active"])
+                active_only = parse_qs(route.query).get("status") == ["active"]
+                return 200, [public_task(task) for task in tasks.list(active_only=active_only)]
             if self.command == "GET" and path == ["task-completions"]:
                 return 200, tasks.pending_completions()
             if self.command != "POST" or (
@@ -274,9 +338,20 @@ def serve():
                     required_text(body, "instruction"), source_task_id=path[1],
                     source_message=invoking_message(body), options=body,
                 )
+            if len(path) == 3 and path[2] == "answer":
+                revision = body.get("revision")
+                if type(revision) is not int or not 0 <= revision < 2**63:
+                    raise ValueError("Invalid question revision")
+                tasks.answer(path[1], revision, required_text(body, "answer"))
+                return 200, {"ok": True}
+            if len(path) == 3 and path[2] == "follow-up":
+                task = tasks.create(
+                    "", source_task_id=path[1], follow_up=required_text(body, "instruction"),
+                )
+                return 201, public_task(task)
             if len(path) == 3 and path[2] in ("steer", "cancel"):
                 instruction = required_text(body, "instruction") if path[2] == "steer" else ""
-                return 200, tasks.control(path[1], path[2], instruction, options=body)
+                return 200, public_task(tasks.control(path[1], path[2], instruction, options=body))
             return 404, {"error": "Unknown route"}
 
         def body(self, limit=65536):
@@ -313,6 +388,12 @@ def serve():
             self.reply(status, data)
 
         do_POST = do_GET
+
+    if dev is not None:
+        with ThreadingHTTPServer(("127.0.0.1", dev.port), dev.handler(Handler, settings)) as local:
+            print(f"Dev frontend: {dev.url}/", flush=True)
+            local.serve_forever()
+        return
 
     bind = os.getenv("AGENT_BIND", "127.0.0.1")
     port = int(os.getenv("AGENT_PORT", "8787"))

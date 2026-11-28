@@ -33,7 +33,7 @@ function nativeMessage(message) {
     };
 }
 
-async function nativeCompletion(messages, tools, signal) {
+async function nativeCompletion(messages, tools, signal, onProgress) {
     if (typeof LanguageModel === 'undefined' || await LanguageModel.availability() !== 'available') {
         throw new Error('Rokid’s model is unavailable. Select Custom endpoint in the computer settings.');
     }
@@ -69,20 +69,109 @@ async function nativeCompletion(messages, tools, signal) {
                 },
             });
         });
-        const content = await session.prompt(history.map(nativeMessage));
-        return { content, tool_calls: calls };
+        const input = history.map(nativeMessage);
+        if (!onProgress || typeof session.promptStreaming !== 'function') {
+            return { content: await session.prompt(input), tool_calls: calls };
+        }
+        const stream = session.promptStreaming(input);
+        let content = '';
+        while (!signal?.aborted) {
+            const { done, value } = await stream.read();
+            if (done) {
+                return { content, tool_calls: calls };
+            }
+            if (value) {
+                content += value;
+                onProgress(content);
+            } else {
+                await new Promise(resolve => setTimeout(resolve, 30));
+            }
+        }
+        throw new Error('Turn interrupted.');
     } finally {
         signal?.removeEventListener('abort', abort);
         abort();
     }
 }
 
-export async function completeModel(settings, messages, signal, tools) {
-    if (settings.modelProvider !== 'custom') {
-        return nativeCompletion(messages, tools, signal);
+async function readCompletionStream(response, onProgress) {
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    const calls = new Map();
+    let content = '';
+    let buffer = '';
+    let finished = false;
+    try {
+        while (true) {
+            const { done, value } = await reader.read();
+            buffer += done ? decoder.decode() + '\n\n' : decoder.decode(value, { stream: true });
+            let boundary;
+            while ((boundary = /\r?\n\r?\n/.exec(buffer))) {
+                const data = buffer.slice(0, boundary.index).split(/\r?\n/)
+                    .filter(line => line.startsWith('data:'))
+                    .map(line => line.slice(5).trimStart()).join('\n');
+                buffer = buffer.slice(boundary.index + boundary[0].length);
+                if (!data) {
+                    continue;
+                }
+                if (data === '[DONE]') {
+                    finished = true;
+                    break;
+                }
+                const chunk = JSON.parse(data);
+                if (chunk.error) {
+                    throw new Error('The model reported an error during streaming.');
+                }
+                const choice = chunk.choices?.[0];
+                const delta = choice?.delta;
+                finished ||= Boolean(choice?.finish_reason);
+                content += delta?.content || '';
+                for (const part of delta?.tool_calls || []) {
+                    const call = calls.get(part.index) || {
+                        id: '', type: 'function', function: { name: '', arguments: '' },
+                    };
+                    call.id += part.id || '';
+                    call.function.name += part.function?.name || '';
+                    call.function.arguments += part.function?.arguments || '';
+                    calls.set(part.index, call);
+                }
+                onProgress(content);
+            }
+            if (done || finished) {
+                break;
+            }
+        }
+        if (!finished) {
+            throw new Error('The model stream closed before the reply finished.');
+        }
+        const tool_calls = Array.from(calls.keys()).sort((a, b) => a - b).map(index => calls.get(index));
+        return { content, tool_calls };
+    } finally {
+        try {
+            await reader.cancel();
+        } catch {
+            // An aborted or failed response may already have closed the reader.
+        } finally {
+            reader.releaseLock();
+        }
     }
-    const response = await request(settings.modelUrl, '/chat/completions', settings.modelKey, {
-        model: settings.model, messages, ...(tools ? { tools } : {}),
-    }, signal);
-    return response.choices?.[0]?.message;
+}
+
+export async function completeModel(settings, messages, signal, tools, onProgress) {
+    if (settings.modelProvider !== 'custom') {
+        return nativeCompletion(messages, tools, signal, onProgress);
+    }
+    const payload = {
+        model: settings.model, messages, ...(tools ? { tools } : {}), ...(onProgress ? { stream: true } : {}),
+    };
+    const proxied = settings.paired || settings.devPreview;
+    const stream = onProgress && (proxied ? 'proxy' : 'fetch');
+    const response = await request(
+        settings.modelUrl, '/chat/completions', settings.modelKey, payload, signal, settings.devPreview, stream,
+    );
+    if (onProgress && response.headers.get('content-type')?.includes('text/event-stream')) {
+        return readCompletionStream(response, onProgress);
+    }
+    const data = onProgress ? await response.json() : response;
+    return data.choices?.[0]?.message;
 }
