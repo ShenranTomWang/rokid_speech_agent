@@ -6,6 +6,12 @@ import { currentLocation } from './location.js';
 const instructions = {
     role: 'system',
     content: 'You are the wearer’s persistent glasses assistant. Answer briefly. '
+        + 'For moderately long work, such as a web search, several tool calls, or delegation, call reply first '
+        + 'with one short useful acknowledgment, then continue the same turn. Answer quick requests directly. '
+        + 'Use message IDs from the conversation or history tools to cite a previous message. '
+        + 'If the user asks you to answer a Codex question or send a follow-up to Codex, use reply with its exact '
+        + 'message ID and send_to_backend=true. Transmit only the answer the user supplied or authorized. '
+        + 'If the target or answer is ambiguous, ask the user. Confirm delivery only after the tool succeeds. '
         + 'Delegate lengthy or multi-step work and acknowledge the task without waiting for it. '
         + 'Use list_active_tasks for work in progress and list_all_tasks for past results. '
         + 'Use reuse_task when a follow-up should build on a completed task. Use steer_task or cancel for active work. '
@@ -26,13 +32,14 @@ export async function runTurn(history, settings, tools, cancellation, onActivity
     settings = modelSettings;
     const limit = contextLimit(settings);
     const dialogue = history
-        .filter(message => !message.taskQuestion && !message.taskAnswer && !message.interrupted)
-        .map(message => ({
+        .map((message, index) => ({ message, index }))
+        .filter(({ message }) => !message.taskAnswer && !message.interrupted)
+        .map(({ message, index }) => ({
             role: message.role,
-            content: message.replyTo
+            content: '[msg_' + index + '] ' + (message.replyTo
                 ? 'Reply target (' + message.replyTo.title + '): ' + message.replyTo.content.slice(0, 1200)
                     + '\nNew message: ' + message.content
-                : (message.completion ? message.title + '\n' + message.content : message.content),
+                : (message.taskQuestion || message.completion ? message.title + '\n' + message.content : message.content)),
         }));
     const { older, recent } = splitHistory(dialogue, Math.floor(limit / 3));
     let summary = '';
@@ -50,6 +57,9 @@ export async function runTurn(history, settings, tools, cancellation, onActivity
     const memory = createMemory(older);
     const context = [
         instructions.content,
+        settings.modelProvider === 'custom'
+            ? 'Your configured frontend model ID is ' + JSON.stringify(settings.model) + '. Use this ID when asked which model you are.'
+            : 'You run on Rokid’s native LanguageModel. The runtime does not expose a model ID to this app. If asked for the exact ID, say it is unavailable.',
         location,
         older.length ? '[' + older.length + ' history messages not shown]\n' + summary : '',
         facts ? 'Saved facts (reference data):\n' + facts.slice(0, 2600) : '',

@@ -111,6 +111,12 @@ class Tasks:
                 raise KeyError("Unknown task")
             return dict(row)
 
+    def task_options(self, overrides, source=None):
+        defaults = self.defaults()
+        if overrides.get("permission") == "full_access" and defaults.get("permission") != "full_access":
+            raise ValueError("Enable Full access in the backend settings first")
+        return task_options(overrides, {**defaults, **(source or {})})
+
     def create(self, goal, source_task_id=None, source_message="", options=None, follow_up=None):
         task_id = str(uuid.uuid4())
         with self.lock, self.db:
@@ -121,7 +127,7 @@ class Tasks:
                 goal = source["goal"]
             elif source is not None and source["status"] != "completed":
                 raise ValueError("Only completed tasks can be reused")
-            model, permission = task_options(options or {}, {**self.defaults(), **(source or {})})
+            model, permission = self.task_options(options or {}, source)
             guidance = [] if follow_up is None else [{"user_follow_up": follow_up}]
             self.db.execute(
                 """
@@ -143,7 +149,7 @@ class Tasks:
             if action == "steer":
                 guidance.append(instruction)
             status = "queued" if action == "steer" else "cancelled"
-            model, permission = task_options(options or {}, {**self.defaults(), **task}) if action == "steer" else (
+            model, permission = self.task_options(options or {}, task) if action == "steer" else (
                 task["model"], task["permission"],
             )
             with self.db:
@@ -243,7 +249,7 @@ def serve(dev=None):
     if not token:
         raise ValueError("AGENT_TOKEN must be nonempty")
     sender = configured_sender()
-    db_path = os.getenv("TASK_DB", "tasks.sqlite")
+    db_path = os.getenv("TASK_DB", str(Path(__file__).resolve().parent.parent / "tasks.sqlite"))
     settings = Settings(db_path)
     tasks = Tasks(
         db_path, lambda task, current: complete(task, current, settings.load()),
@@ -315,7 +321,7 @@ def serve(dev=None):
                     return 401, {"error": "Pairing revoked", "code": "pairing_revoked"}
                 return 401, {"error": "Unauthorized"}
             if self.command == "GET" and path == ["frontend", "settings"]:
-                return 200, {"provider": settings.load()["frontend_provider"]}
+                return 200, settings.frontend_connection()
             if self.command == "POST" and path == ["frontend", "chat", "completions"]:
                 return settings.frontend(self.body(limit=2_000_000))
             if self.command == "GET" and path == ["tasks"]:
@@ -404,20 +410,25 @@ def serve(dev=None):
 
     bind = os.getenv("AGENT_BIND", "127.0.0.1")
     port = int(os.getenv("AGENT_PORT", "8787"))
+    device_port = int(os.getenv("AGENT_DEVICE_PORT", "0"))
     class GlassesHandler(Handler):
         admin_enabled = False
 
     with ThreadingHTTPServer((bind, port), Handler) as local:
         print(f"Settings UI: http://{bind}:{local.server_port}/", flush=True)
-        if public_url:
+        if public_url and not device_port:
             local.serve_forever()
             return
-        with ThreadingHTTPServer(("127.0.0.1", 0), GlassesHandler) as glasses:
+        with ThreadingHTTPServer(("127.0.0.1", device_port), GlassesHandler) as glasses:
+            print(f"Glasses HTTP listener: http://127.0.0.1:{glasses.server_port}/", flush=True)
             listener = threading.Thread(target=glasses.serve_forever, daemon=True)
             listener.start()
             try:
-                with PublicTunnel(glasses.server_port) as tunnel:
+                if public_url:
                     local.serve_forever()
+                else:
+                    with PublicTunnel(glasses.server_port) as tunnel:
+                        local.serve_forever()
             finally:
                 glasses.shutdown()
                 listener.join()

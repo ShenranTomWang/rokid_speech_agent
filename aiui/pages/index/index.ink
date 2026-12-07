@@ -7,6 +7,7 @@
 <script setup>
 import { createCancellation } from '../../lib/http.js';
 import { scanSettings } from '../../lib/pairing.js';
+import { setPairedConnection } from '../../lib/model.js';
 import { runTurn } from '../../lib/agent.js';
 import { loadSettings, read, write } from '../../lib/state.js';
 import { wrapText } from '../../lib/wrap_text.js';
@@ -248,7 +249,7 @@ export default {
             return;
         }
         write('paired_settings', null);
-        write('paired_model_provider', null);
+        setPairedConnection();
         this.settings = loadSettings();
         this.poll?.abort();
         this.turn?.abort();
@@ -417,14 +418,18 @@ export default {
 
     selectedReply() {
         const message = this.chat[this.data.selected];
-        return message && !message.taskAnswer ? {
+        return message && !message.taskAnswer ? this.replyTarget(message) : null;
+    },
+
+    replyTarget(message) {
+        return {
             title: message.title || (message.role === 'user' ? 'You' : 'Agent'),
             content: message.content,
             taskQuestion: message.taskQuestion,
             taskId: message.taskId,
             completion: message.completion,
             citation: message.citation,
-        } : null;
+        };
     },
 
     async readPreviewInput() {
@@ -626,6 +631,32 @@ export default {
         await client.followUp(id, content);
     },
 
+    async postAgentReply(client, controller, content, messageId, sendToBackend) {
+        if (this.turn !== controller || controller.aborted) {
+            throw new Error('Turn interrupted.');
+        }
+        let replyTo = null;
+        if (messageId !== undefined) {
+            const match = typeof messageId === 'string' && /^msg_(0|[1-9]\d*)$/.exec(messageId);
+            const message = match && this.chat[Number(match[1])];
+            if (!message) {
+                throw new Error('Choose an exact message ID from chat history.');
+            }
+            replyTo = this.replyTarget(message);
+        }
+        if (sendToBackend) {
+            if (!replyTo?.taskQuestion && !replyTo?.completion) {
+                throw new Error('Choose a Codex question or task result to send a backend reply.');
+            }
+            await this.sendTaskReply(client, content, replyTo);
+        }
+        const id = 'msg_' + this.chat.length;
+        const message = { role: 'assistant', content, replyTo, taskAnswer: sendToBackend };
+        this.saveConversation([...this.chat, message]);
+        this.showHistory();
+        return { message_id: id, delivered_to: sendToBackend ? 'codex' : 'chat' };
+    },
+
     async send(content, replyTo) {
         if (this.turn || this.data.needsPairing || this.data.previewExpired) {
             return;
@@ -645,7 +676,9 @@ export default {
             if (settings.devPreview) {
                 this.setData({ previewError: '' });
             }
-            const client = taskClient(settings, controller.signal, content);
+            const client = taskClient(settings, controller.signal, content, (text, messageId, sendToBackend) =>
+                this.postAgentReply(client, controller, text, messageId, sendToBackend)
+            );
             if (replyTo?.taskQuestion || replyTo?.completion) {
                 this.setData({ replyTo: null, chatStatus: 'Sending to Codex…' });
                 await this.sendTaskReply(client, content, replyTo);

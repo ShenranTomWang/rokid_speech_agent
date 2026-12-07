@@ -1,4 +1,5 @@
 import { request } from './http.js';
+import { setPairedConnection } from './model.js';
 import { write } from './state.js';
 
 export async function scanSettings() {
@@ -24,11 +25,12 @@ export async function scanSettings() {
             continue;
         }
         const base = url.origin + url.pathname.replace(/\/+$/, '');
-        const { token } = await request(base, '/pair', '', { code: match[1] });
+        const { token, frontend } = await request(base, '/pair', '', { code: match[1] });
         if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(token)) {
             throw new Error('Invalid pairing response.');
         }
-        write('paired_settings', { taskUrl: base, taskToken: token, modelUrl: base + '/frontend', modelKey: token });
+        write('paired_settings', { taskUrl: base, taskToken: token });
+        setPairedConnection(token, frontend, base);
         return;
     }
     throw new Error('No Rokid settings QR found. Aim at the code and try again.');

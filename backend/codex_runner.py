@@ -167,7 +167,7 @@ def complete(task, current, settings=None):
             return ""
         with request.open("rb") as input_file, (directory / "stderr.log").open("w+b") as log:
             with subprocess.Popen(
-                [*command, "-"], cwd=directory, env=env, stdin=input_file,
+                [*command, "-"], cwd=Path.home(), env=env, stdin=input_file,
                 stdout=subprocess.DEVNULL, stderr=log, start_new_session=True,
             ) as process:
                 deadline = time.monotonic() + timeout

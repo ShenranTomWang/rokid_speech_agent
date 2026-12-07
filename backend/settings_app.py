@@ -45,10 +45,14 @@ class Settings:
     def __init__(self, path):
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.lock = threading.RLock()
-        self.pending = None
         with self.db:
             self.db.execute("CREATE TABLE IF NOT EXISTS app_settings (name TEXT PRIMARY KEY, value TEXT NOT NULL)")
             self.db.execute("CREATE TABLE IF NOT EXISTS revoked_devices (digest TEXT PRIMARY KEY)")
+            self.db.execute("""
+                CREATE TABLE IF NOT EXISTS pending_pairing (
+                    id INTEGER PRIMARY KEY CHECK(id = 1), digest TEXT NOT NULL, expires_at REAL NOT NULL
+                )
+            """)
 
     def load(self):
         with self.lock:
@@ -105,7 +109,7 @@ class Settings:
             changed = values != previous
             if changed:
                 self.revoke_device()
-                self.pending = None
+                self.db.execute("DELETE FROM pending_pairing")
             return {**self.public(), "pairing_required": changed}
 
     def defaults(self):
@@ -136,11 +140,14 @@ class Settings:
         base = endpoint(public_url)
         code = secrets.token_urlsafe(24)
         url = base + "/#" + urlencode({"rokid_pair": code})
-        with self.lock:
-            self.pending = (digest(code), time.monotonic() + 300)
         image = qrcode.make(url, image_factory=qrcode.image.svg.SvgPathImage)
         svg = io.BytesIO()
         image.save(svg)
+        with self.lock, self.db:
+            self.db.execute(
+                "INSERT OR REPLACE INTO pending_pairing(id, digest, expires_at) VALUES (1, ?, ?)",
+                (digest(code), time.time() + 300),
+            )
         return {
             "qr": "data:image/svg+xml;base64," + base64.b64encode(svg.getvalue()).decode(),
             "expires_in": 300,
@@ -150,18 +157,25 @@ class Settings:
         if not isinstance(code, str) or len(code) != 32:
             raise ValueError("Invalid pairing code")
         with self.lock, self.db:
-            if (
-                self.pending is None or time.monotonic() >= self.pending[1]
-                or not hmac.compare_digest(digest(code), self.pending[0])
-            ):
+            consumed = self.db.execute(
+                "DELETE FROM pending_pairing WHERE id=1 AND digest=? AND expires_at>?",
+                (digest(code), time.time()),
+            ).rowcount
+            if not consumed:
                 raise ValueError("Pairing code is invalid, expired or already used")
             token = secrets.token_urlsafe(32)
             self.revoke_device()
             self.db.execute(
                 "INSERT OR REPLACE INTO app_settings(name, value) VALUES ('device_digest', ?)", (digest(token),)
             )
-            self.pending = None
-        return {"token": token}
+        return {"token": token, "frontend": self.frontend_connection()}
+
+    def frontend_connection(self):
+        values = self.load()
+        connection = {"provider": values["frontend_provider"]}
+        if connection["provider"] == "custom":
+            connection.update(url=values["frontend_url"], model=values["frontend_model"], key=values["frontend_key"])
+        return connection
 
     def accepts_device(self, authorization):
         if not authorization.startswith("Bearer ") or len(authorization) != 50:
@@ -188,7 +202,7 @@ class Settings:
     def revoke(self):
         with self.lock, self.db:
             self.revoke_device()
-            self.pending = None
+            self.db.execute("DELETE FROM pending_pairing")
         return {"ok": True}
 
     def frontend(self, body, overrides=None):

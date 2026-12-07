@@ -6,11 +6,12 @@ import './steer_task.js';
 import './cancel.js';
 import './web_search.js';
 import './memory_tools.js';
+import './reply.js';
 import { request } from '../lib/http.js';
 import { tools } from './registry.js';
 import { taskPath } from './task_helpers.js';
 
-export function taskClient(settings, signal, sourceMessage) {
+export function taskClient(settings, signal, sourceMessage, reply) {
     const send = (path, body) => request(settings.taskUrl, path, settings.taskToken, body, signal, settings.devPreview);
     return {
         listActive: () => send('/tasks?status=active'),
@@ -42,7 +43,7 @@ export function taskClient(settings, signal, sourceMessage) {
                 throw new Error('Unknown tool.');
             }
             const args = JSON.parse(rawArgs);
-            return tool.execute(args, { settings, signal, send, sourceMessage, memory });
+            return tool.execute(args, { settings, signal, send, sourceMessage, memory, reply });
         },
     };
 }
